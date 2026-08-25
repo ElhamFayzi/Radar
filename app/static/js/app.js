@@ -762,7 +762,14 @@ function parseQuick(q) {
   const out = { course: null, name: null, date: null, time: null, workload: null, priority: null };
 
   const cm = rest.match(/\b([A-Za-z]{2,4})\s?(\d{3})\b/);
-  if (cm) { const key = `${cm[1].toUpperCase()} ${cm[2]}`; if (COURSES[key]) out.course = key; rest = rest.replace(cm[0], ' '); }
+  if (cm) {
+    const typedCourse = cm[0].toLowerCase();
+    const normalizedCourse = typedCourse.replace(/\s/g, '');
+    const key = Object.keys(COURSES).find(name => name.toLowerCase() === typedCourse)
+      || Object.keys(COURSES).find(name => name.toLowerCase().replace(/\s/g, '') === normalizedCourse);
+    if (key) out.course = key;
+    rest = rest.replace(cm[0], ' ');
+  }
 
   const wm = rest.match(/\b(heavy|moderate|light)\s*(workload)?\b/i);
   if (wm) { out.workload = cap(wm[1]); rest = rest.replace(wm[0], ' '); }
