@@ -42,6 +42,7 @@ const state = {
   courseModal: false, courseForm: null,
   deleteCourseModal: false, deleteCourseForm: null,
   dragId: null, dragOver: null,
+  planDrag: null, planDropPending: false,
   settings: { default_reminder: '2 days before' },
   canvas: {
     status: null, preview: null, feed: '', mappings: {}, links: {}, classifications: {}, busy: false, message: '',
@@ -467,14 +468,14 @@ function planDaysHtml(first, count) {
     const work = workByDate.get(iso) || [];
     const deadlines = deadlinesByDay.get(off) || [];
     const minutes = work.reduce((total, task) => total + task.workMinutes, 0);
-    return `<section class="tl-col plan-day${off === 0 ? ' today' : ''}" data-plan-day="${off}" aria-label="${esc(fmt(off))}">
+    return `<section class="tl-col plan-day${off === 0 ? ' today' : ''}" data-plan-day="${off}" data-plan-date="${iso}" aria-label="${esc(fmt(off))}">
       <div class="tl-col-head">
         <div class="tl-dow">${off === 0 ? 'Today' : DOW[dateFor(off).getDay()]}</div>
         <div class="tl-date">${esc(planDateLabel(off))}</div>
         <div class="muted-sm">${plannedDuration(minutes)} planned</div>
       </div>
       <div class="plan-day-body">
-        ${work.map(task => `<button type="button" class="plan-work-card" data-action="plan-task"
+        ${work.map(task => `<button type="button" class="plan-work-card" draggable="true" data-plan-drag="${task.id}" data-action="plan-task"
           data-id="${task.id}" style="--c:${task.color}">
           <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''}</span>
           <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
@@ -504,13 +505,15 @@ function viewWeeklyPlan() {
       <div class="plan-days" role="region" aria-label="Scrollable planning days" tabindex="0">
         ${planDaysHtml(first, PLAN_BUFFER_DAYS * 2 + 1)}
       </div>
-      <aside class="card panel plan-unplanned" aria-label="Unplanned">
+      <aside class="card panel plan-unplanned" data-plan-unplanned aria-label="Unplanned">
         <h5>Unplanned <span class="muted-sm">${unplanned.length}</span></h5>
-        ${unplanned.length ? `<ul>${unplanned.map(task => `<li>
+        ${unplanned.length ? `<p class="muted-sm">Drag a task onto a day to plan it.</p>
+          <ul>${unplanned.map(task => `<li draggable="true" data-plan-drag="${task.id}">
           <span>${esc(task.name)} <span class="muted-sm">· ${esc(task.dueLabel)}</span></span>
           <button type="button" class="btn btn-ghost" data-action="plan-task" data-id="${task.id}"
             aria-label="Plan work for ${esc(task.name)}">Plan work</button>
         </li>`).join('')}</ul>` : '<p class="muted-sm">No unplanned tasks.</p>'}
+        <p class="muted-sm">Drop a scheduled block here to clear its plan.</p>
       </aside>
     </div>
   </div>`;
@@ -894,7 +897,8 @@ function scheduleCanvasRefresh(delay = Math.max(0, canvasRefreshDue - Date.now()
 
 function canvasRefreshWouldInterrupt() {
   return state.modal || state.courseModal || state.deleteCourseModal
-    || state.dragId != null || document.activeElement?.matches('input, select, textarea, [contenteditable="true"]');
+    || state.dragId != null || state.planDrag != null || state.planDropPending
+    || document.activeElement?.matches('input, select, textarea, [contenteditable="true"]');
 }
 
 function renderAfterCanvasRefresh() {
@@ -1697,22 +1701,124 @@ document.addEventListener('click', e => {
   renderModal();
 });
 
-/* drag & drop between kanban columns */
+/* Drag & drop on the Plan board. Keep the source in the DOM throughout the drag. */
+function planDropTarget(element) {
+  const target = element?.closest('[data-plan-date], [data-plan-unplanned]');
+  if (target?.hasAttribute('data-plan-unplanned') && target.contains(state.planDrag.source)) return null;
+  return target || null;
+}
+
+function highlightPlanDrop(target) {
+  const drag = state.planDrag;
+  if (drag.target === target) return;
+  drag.target?.classList.remove('plan-drop-target');
+  target?.classList.add('plan-drop-target');
+  drag.target = target;
+}
+
+function endPlanDrag() {
+  const drag = state.planDrag;
+  if (!drag) return;
+  cancelAnimationFrame(drag.frame);
+  highlightPlanDrop(null);
+  drag.source.classList.remove('plan-dragging');
+  state.planDrag = null;
+}
+
+function scrollPlanWhileDragging() {
+  const drag = state.planDrag;
+  const previous = drag.scroller.scrollLeft;
+  drag.scroller.scrollLeft += drag.scrollSpeed;
+  if (drag.scroller.scrollLeft !== previous) {
+    highlightPlanDrop(planDropTarget(document.elementFromPoint(drag.x, drag.y)));
+  }
+  drag.frame = requestAnimationFrame(scrollPlanWhileDragging);
+}
+
+function movePlanDrag(event) {
+  const drag = state.planDrag;
+  const target = planDropTarget(event.target);
+  highlightPlanDrop(target);
+  if (target) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  }
+
+  const { left, right, top, bottom } = drag.scroller.getBoundingClientRect();
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  const fromLeft = drag.x - left;
+  const fromRight = right - drag.x;
+  const inside = fromLeft >= 0 && fromRight >= 0 && drag.y >= top && drag.y <= bottom;
+  drag.scrollSpeed = !inside ? 0
+    : fromLeft < 28 ? -8 : fromRight < 28 ? 8 : 0;
+  if (drag.scrollSpeed && !drag.frame) {
+    drag.frame = requestAnimationFrame(scrollPlanWhileDragging);
+  } else if (!drag.scrollSpeed && drag.frame) {
+    cancelAnimationFrame(drag.frame);
+    drag.frame = null;
+  }
+}
+
+async function dropPlanTask(event) {
+  const target = planDropTarget(event.target);
+  const task = state.tasks.find(task => task.id === state.planDrag.id);
+  endPlanDrag();
+  if (!target || !task) return;
+  event.preventDefault();
+  const workDate = target.dataset.planDate ?? null;
+  if (workDate === task.workDate) return;
+  const plan = { work_date: workDate };
+  if (!workDate) plan.work_minutes = null;
+  else if (!task.workDate) plan.work_minutes = WORKLOAD_HOURS[task.workload] * 60;
+  state.planDropPending = true;
+  try {
+    await withErrorAlert(async () => {
+      const saved = fromApi(await api('PATCH', `/tasks/${task.id}`, plan));
+      state.tasks = state.tasks.map(task => task.id === saved.id ? saved : task);
+      render();
+    });
+  } finally {
+    state.planDropPending = false;
+  }
+}
+
+/* Drag & drop between Kanban columns or Plan days. */
 document.addEventListener('dragstart', e => {
+  const planCard = e.target.closest('[data-plan-drag]');
+  if (planCard) {
+    if (state.planDropPending) return e.preventDefault();
+    state.planDrag = {
+      id: Number(planCard.dataset.planDrag), source: planCard,
+      scroller: document.querySelector('.plan-days'), target: null, frame: null
+    };
+    e.dataTransfer.setData('text/plain', planCard.dataset.planDrag);
+    e.dataTransfer.effectAllowed = 'move';
+    planCard.classList.add('plan-dragging');
+    return;
+  }
   const card = e.target.closest('[data-card]');
   if (!card) return;
   state.dragId = +card.dataset.card;
   card.classList.add('dragging');
   e.dataTransfer.effectAllowed = 'move';
 });
-document.addEventListener('dragend', () => { state.dragId = null; state.dragOver = null; render(); });
+document.addEventListener('dragend', e => {
+  if (e.target.closest('[data-plan-drag]')) return endPlanDrag();
+  if (!e.target.closest('[data-card]')) return;
+  state.dragId = null;
+  state.dragOver = null;
+  render();
+});
 document.addEventListener('dragover', e => {
+  if (state.planDrag) return movePlanDrag(e);
   const col = e.target.closest('[data-drop]');
   if (!col) return;
   e.preventDefault();
   if (state.dragOver !== col.dataset.drop) { state.dragOver = col.dataset.drop; render(); }
 });
 document.addEventListener('drop', e => {
+  if (state.planDrag) return dropPlanTask(e);
   const col = e.target.closest('[data-drop]');
   if (!col || state.dragId == null) return;
   e.preventDefault();
