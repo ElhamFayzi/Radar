@@ -23,7 +23,10 @@ A single-user, locally-run coursework deadline tracker that replaces the syllabu
   Kanban (including the Kanban Done column)
 - Inline status editing: a clickable status dropdown in Table view, drag-and-drop
   in Kanban
-- Per-task reminder lead time, with a configurable app-wide default in Settings
+- Per-task reminder lead time, with a configurable app-wide default in Settings.
+  The dashboard’s **Coming up** digest shows unfinished tasks starting on
+  their reminder day through their due date. Open a task or plan work from
+  the digest.
 - Calendar export (`.ics`, excludes completed tasks, for subscribing in a
   calendar app) and full CSV export (includes everything, for backup/archival)
 - Dark "Nocturne" theme throughout
