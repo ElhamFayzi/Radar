@@ -37,3 +37,18 @@ class CanvasSyncRun(db.Model):
             "id": self.id, "finished_at": self.finished_at, "trigger": self.trigger,
             "totals": self.totals, "changes": self.changes, "error": self.error,
         }
+
+
+class CanvasInboxItem(db.Model):
+    __tablename__ = "canvas_inbox_items"
+    __table_args__ = (
+        db.UniqueConstraint("host", "course_id", name="uq_canvas_inbox_unmapped_course"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: db.Mapped[int] = db.mapped_column(primary_key=True)
+    host: db.Mapped[str]
+    assignment_uid: db.Mapped[str | None]
+    course_id: db.Mapped[str | None]
+    change: db.Mapped[dict] = db.mapped_column(db.JSON)
+    reviewed: db.Mapped[bool] = db.mapped_column(default=False, server_default=db.false(), index=True)

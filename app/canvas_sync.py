@@ -8,7 +8,7 @@ from app.canvas_classification import CLASSIFICATION_FIELDS, suggest_classificat
 from app.canvas_feed import FeedError
 from app.extensions import db
 from app.models import Course, Settings, Task
-from app.models.canvas import CanvasConnection, CanvasSyncRun
+from app.models.canvas import CanvasConnection, CanvasInboxItem, CanvasSyncRun
 
 
 HISTORY_LIMIT = 20
@@ -89,6 +89,37 @@ def _deadline(day, time, utc):
     return {"date": day.isoformat(), "time": time.isoformat(), "utc": utc}
 
 
+def _earlier_deadline(previous, current):
+    if previous["utc"] and current["utc"]:
+        return datetime.fromisoformat(current["utc"]) < datetime.fromisoformat(previous["utc"])
+    return (current["date"], current["time"]) < (previous["date"], previous["time"])
+
+
+def _update_mapping_alerts(host, labels, mappings, destinations, assignments):
+    alerts = {}
+    for alert in CanvasInboxItem.query.filter(CanvasInboxItem.course_id.is_not(None)):
+        if alert.host == host and alert.course_id in labels:
+            alerts[alert.course_id] = alert
+        else:
+            db.session.delete(alert)
+    counts = defaultdict(int)
+    for item in assignments:
+        counts[item.course_id] += 1
+    for course_id, label in labels.items():
+        if course_id in destinations or mappings.get(course_id) == "skip":
+            if course_id in alerts:
+                db.session.delete(alerts[course_id])
+        elif course_id not in alerts:
+            db.session.add(CanvasInboxItem(
+                host=host, course_id=course_id,
+                change={"kind": "unmapped", "course": label, "assignment_count": counts[course_id]},
+            ))
+        elif not alerts[course_id].reviewed:
+            alerts[course_id].change = {
+                "kind": "unmapped", "course": label, "assignment_count": counts[course_id],
+            }
+
+
 def apply_sync(connection, url, host, assignments, mappings=None, links=None, classifications=None):
     """Stage a single sync. The caller commits the connection and all task writes together."""
     if connection is None:
@@ -124,6 +155,7 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None, cl
                 raise FeedError("One of the selected Radar courses no longer exists. Refresh the preview.")
         if course is not None:
             destinations[course_id] = course
+    _update_mapping_alerts(host, by_id, selected, destinations, assignments)
 
     totals = dict(added=0, updated=0, unchanged=0, linked=0, skipped=0, unmapped=0)
     changes = []
@@ -165,7 +197,9 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None, cl
                 task.reminder = reminder
             db.session.add(task)
             totals["added"] += 1
-            changes.append({"kind": "added", "title": item.title, "course": course.name, "deadline": deadline})
+            change = {"kind": "added", "title": item.title, "course": course.name, "deadline": deadline}
+            changes.append(change)
+            db.session.add(CanvasInboxItem(host=host, assignment_uid=item.uid, change=change))
         elif link is None:
             changed = task.course_id != course.id or any(
                 getattr(task, field) != value for field, value in fields.items()
@@ -173,10 +207,13 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None, cl
             totals["updated" if changed else "unchanged"] += 1
             previous_deadline = _deadline(task.due_date, task.due_time, task.canvas_due_at_utc)
             if previous_deadline != deadline:
-                changes.append({
+                change = {
                     "kind": "deadline", "title": item.title, "course": course.name,
                     "previous_deadline": previous_deadline, "deadline": deadline,
-                })
+                }
+                changes.append(change)
+                if _earlier_deadline(previous_deadline, deadline):
+                    db.session.add(CanvasInboxItem(host=host, assignment_uid=item.uid, change=change))
         task.course = course
         task.canvas_host, task.canvas_uid = host, item.uid
         for field, value in fields.items():

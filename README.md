@@ -127,6 +127,10 @@ assignments, deadline changes, and errors. **Disconnect Canvas** removes the
 saved feed link and stops automatic sync. Your imported tasks, notes, and
 recent history stay in Radar.
 
+The dashboard’s **What changed?** inbox shows new Canvas assignments,
+deadlines that moved earlier, and courses that need mapping. Open a task
+from its alert, or mark alerts reviewed to clear them from the inbox.
+
 Radar supports HTTPS calendar feeds from school subdomains of
 `instructure.com`. The saved link stays in the local Radar database, so
 treat that database and its backups as private. Timed assignments are shown

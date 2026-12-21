@@ -296,6 +296,18 @@ body { margin: 0; overflow: hidden; }
 
 /* ── settings ────────────────────────────────────────────── */
 .settings-section { max-width: 640px; }
+.canvas-inbox-heading,
+.canvas-inbox-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.canvas-inbox-item {
+  padding: 10px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-text) 9%, transparent);
+}
 .canvas-classification {
   display: flex;
   flex-wrap: wrap;

@@ -7,7 +7,8 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.canvas_feed import FeedError, feed_hostname, fetch_feed, parse_feed
 from app.canvas_sync import HISTORY_LIMIT, apply_sync, new_assignment_preview, preview, record_sync, snapshot_id
 from app.extensions import db
-from app.models.canvas import CanvasConnection, CanvasSyncRun
+from app.models import Task
+from app.models.canvas import CanvasConnection, CanvasInboxItem, CanvasSyncRun
 
 
 canvas_bp = Blueprint("canvas", __name__, url_prefix="/api/canvas")
@@ -42,10 +43,48 @@ def canvas_history():
     return jsonify([run.to_dict() for run in db.session.scalars(query)])
 
 
+@canvas_bp.get("/inbox")
+def canvas_inbox():
+    item = CanvasInboxItem
+    query = (
+        db.select(item.id, item.change, Task.id.label("task_id"), db.func.count().over().label("unread"))
+        .outerjoin(Task, (Task.canvas_host == item.host) & (Task.canvas_uid == item.assignment_uid))
+        .where(item.reviewed.is_(False))
+        .order_by(item.id.desc())
+        .limit(25)
+    )
+    rows = db.session.execute(query).all()
+    return jsonify(unread=rows[0].unread if rows else 0, items=[
+        {"id": row.id, "task_id": row.task_id, **row.change}
+        for row in rows
+    ])
+
+
+@canvas_bp.patch("/inbox/<int:item_id>")
+def review_canvas_item(item_id):
+    item = CanvasInboxItem.query.get_or_404(item_id)
+    item.reviewed = True
+    db.session.commit()
+    return "", 204
+
+
+@canvas_bp.post("/inbox/review-all")
+def review_all_canvas_items():
+    data = request.get_json()
+    if not isinstance(data, dict) or type(data.get("through_id")) is not int:
+        return jsonify(error="Reload the Canvas inbox and try again."), 400
+    db.session.execute(db.update(CanvasInboxItem).where(
+        CanvasInboxItem.reviewed.is_(False), CanvasInboxItem.id <= data["through_id"],
+    ).values(reviewed=True))
+    db.session.commit()
+    return "", 204
+
+
 @canvas_bp.delete("")
 def canvas_disconnect():
     try:
         db.session.execute(db.delete(CanvasConnection).where(CanvasConnection.id == 1))
+        db.session.execute(db.delete(CanvasInboxItem).where(CanvasInboxItem.course_id.is_not(None)))
         db.session.commit()
     except OperationalError:
         db.session.rollback()

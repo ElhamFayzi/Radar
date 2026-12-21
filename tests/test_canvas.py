@@ -219,3 +219,31 @@ def test_manual_sync_can_preview_and_accept_defaults(client, feed):
     task = next(task for task in client.get("/api/tasks").json if task["name"] == "Final exam")
     assert (task["type"], task["workload"], task["priority"]) == ("Exam", "Heavy", "High")
     assert client.post("/api/canvas/sync", json={"review_new": True}).json["unchanged"] == 1
+
+
+def test_inbox_changes_unmapped_courses_and_review(client, feed):
+    confirm(client, {"7": "new"})
+    first = client.get("/api/canvas/inbox").json
+    assert first["unread"] == 2
+    assert all(item["task_id"] and item["kind"] == "added" for item in first["items"])
+    newest = first["items"][0]["id"]
+    feed["content"] = calendar(
+        assignment(1, ":20261106T120000Z", "Quiz"),
+        assignment(2, ";VALUE=DATE:20261110", "Reading"),
+        assignment(3, ";VALUE=DATE:20261110", "New course reading", course=8, label="History"),
+    )
+    for _ in range(2):
+        assert client.post("/api/canvas/sync", json={}).status_code == 200
+    assert client.post("/api/canvas/inbox/review-all", json={"through_id": newest}).status_code == 204
+    items = client.get("/api/canvas/inbox").json["items"]
+    moved, unmapped = items
+    assert moved["kind"] == "deadline"
+    assert moved["previous_deadline"]["date"] == "2026-11-07"
+    assert moved["deadline"]["date"] == "2026-11-06"
+    assert unmapped["kind"] == "unmapped" and unmapped["course"] == "History"
+    assert client.patch(f"/api/canvas/inbox/{moved['id']}").status_code == 204
+    assert client.get("/api/canvas/inbox").json["unread"] == 1
+    course_id = client.get("/api/courses").json[0]["id"]
+    confirm(client, {"7": course_id, "8": "new"})
+    (added,) = client.get("/api/canvas/inbox").json["items"]
+    assert added["kind"] == "added" and added["course"] == "History"

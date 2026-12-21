@@ -43,7 +43,8 @@ const state = {
   settings: { default_reminder: '2 days before' },
   canvas: {
     status: null, preview: null, feed: '', mappings: {}, links: {}, classifications: {}, busy: false, message: '',
-    historyOpen: false, history: null, historyError: ''
+    historyOpen: false, history: null, historyError: '',
+    inboxOpen: false, inbox: { unread: 0, items: [] }
   }
 };
 
@@ -275,6 +276,7 @@ function viewDashboard() {
       </div>`).join('')}
     </div>
 
+    ${canvasInboxHtml()}
     <div class="dash-cols">
       <section class="card elev-sm panel">
         <div style="display:flex;align-items:baseline;gap:8px">
@@ -531,6 +533,45 @@ function canvasDeadlineLabel(deadline) {
   return `${deadline.date} ${time}${deadline.utc === null ? ' (assumed)' : ''}`;
 }
 
+function canvasInboxHtml() {
+  const { inboxOpen, inbox } = state.canvas;
+  if (!inbox.unread && !inboxOpen) return '';
+  return `<section class="card elev-sm panel canvas-inbox" aria-label="Canvas change inbox">
+    <div class="canvas-inbox-heading">
+      <button type="button" class="btn btn-secondary" data-action="canvas-inbox-toggle"
+        aria-expanded="${inboxOpen}" aria-controls="canvas-inbox-items">What changed? · ${inbox.unread} unread</button>
+      ${inboxOpen && inbox.unread ? `<button type="button" class="btn btn-ghost"
+        data-action="canvas-inbox-all" data-id="${inbox.items[0].id}">Mark all reviewed</button>` : ''}
+    </div>
+    <div id="canvas-inbox-items" ${inboxOpen ? '' : 'hidden'}>
+      ${!inbox.unread ? '<p class="muted-sm">You’re caught up on Canvas changes.</p>' : ''}
+      ${inbox.items.map(item => `<div class="canvas-inbox-item">
+        <div>
+          <strong>${esc(item.title || item.course)}</strong>
+          ${item.title ? `<span class="muted-sm"> · ${esc(item.course)}</span>` : ''}
+          <div class="muted-sm">${item.kind === 'unmapped'
+            ? `Course needs mapping · ${item.assignment_count} ${item.assignment_count === 1 ? 'assignment' : 'assignments'}`
+            : item.kind === 'deadline'
+              ? `Deadline moved earlier · ${esc(canvasDeadlineLabel(item.previous_deadline))} → ${esc(canvasDeadlineLabel(item.deadline))}`
+              : `New assignment · Due ${esc(canvasDeadlineLabel(item.deadline))}`}</div>
+        </div>
+        <div class="choice-row">
+          ${item.kind === 'unmapped' ? '<button type="button" class="btn btn-secondary" data-action="canvas-inbox-map">Map course</button>'
+            : item.task_id && state.tasks.some(task => task.id === item.task_id)
+              ? `<button type="button" class="btn btn-secondary" data-action="edit" data-id="${item.task_id}">Open task</button>` : ''}
+          <button type="button" class="btn btn-ghost" data-action="canvas-inbox-review"
+            data-id="${item.id}">Mark reviewed</button>
+        </div>
+      </div>`).join('')}
+      ${inbox.unread > inbox.items.length ? '<p class="muted-sm">Review items to see older changes.</p>' : ''}
+    </div>
+  </section>`;
+}
+
+async function refreshCanvasInbox() {
+  state.canvas.inbox = await api('GET', '/canvas/inbox');
+}
+
 function canvasHistoryHtml() {
   const { historyOpen, history, historyError } = state.canvas;
   const triggers = { import: 'Import', manual: 'Manual sync', automatic: 'Automatic sync' };
@@ -589,6 +630,7 @@ async function disconnectCanvas() {
     canvas.links = {};
     canvas.classifications = {};
     canvas.message = 'Canvas disconnected. Your imported tasks are still in Radar.';
+    await refreshCanvasInbox().catch(() => {});
   } catch (error) {
     canvas.message = error.message;
   } finally {
@@ -805,7 +847,7 @@ async function canvasAction(action, automatic = false) {
       canvas.message = `${result.added} added, ${result.updated} updated, ${result.linked} linked, ${result.unchanged} unchanged, ${result.skipped} skipped.`;
       if (result.unmapped) canvas.message += ' Preview the import to map new or removed courses.';
       try {
-        await Promise.all([refreshCourses(), refreshTasks()]);
+        await Promise.all([refreshCourses(), refreshTasks(), refreshCanvasInbox()]);
       } catch {
         canvas.message += ' Reload Radar to refresh the tracker.';
       }
@@ -1232,6 +1274,25 @@ document.addEventListener('click', e => {
   }
 
   switch (el.dataset.action) {
+    case 'canvas-inbox-toggle':
+      state.canvas.inboxOpen = !state.canvas.inboxOpen;
+      return render();
+    case 'canvas-inbox-map':
+      if (state.canvas.busy) return;
+      state.view = 'settings';
+      state.canvas.feed = '';
+      return canvasAction('canvas-preview');
+    case 'canvas-inbox-review':
+    case 'canvas-inbox-all':
+      return withErrorAlert(async () => {
+        if (el.dataset.action === 'canvas-inbox-all') {
+          await api('POST', '/canvas/inbox/review-all', { through_id: id });
+        } else {
+          await api('PATCH', `/canvas/inbox/${id}`);
+        }
+        await refreshCanvasInbox();
+        render();
+      });
     case 'canvas-override':
       state.canvas.preview.edit = true;
       return render();
@@ -1490,6 +1551,7 @@ document.addEventListener('drop', e => {
 async function init() {
   try {
     await Promise.all([refreshCourses(), refreshTasks(), refreshSettings(),
+      refreshCanvasInbox(),
       api('GET', '/canvas').then(status => { state.canvas.status = status; })]);
   } catch (err) {
     console.error(err);
