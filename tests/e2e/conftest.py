@@ -8,6 +8,7 @@ from app import create_app
 from app.extensions import db
 from app.models import Course, Settings, Task
 from app.models.canvas import CanvasConnection, CanvasInboxItem, CanvasSyncRun
+from app.models.work_block import WorkBlock
 from config import Config
 
 
@@ -60,6 +61,7 @@ def reset_db(flask_app):
         CanvasInboxItem.query.delete()
         CanvasSyncRun.query.delete()
         CanvasConnection.query.delete()
+        WorkBlock.query.delete()
         Task.query.delete()
         Course.query.delete()
         Settings.query.delete()

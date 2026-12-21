@@ -26,7 +26,7 @@ def test_schedule_and_clear_work_without_moving_deadline(page, base_url, course)
     page.locator("#nav").get_by_role("button", name="Timeline").click()
     page.get_by_text("Plan", exact=True).click()
     tuesday.get_by_role("button", name="Research paper 1h 30m").click()
-    page.get_by_role("button", name="Clear work plan").click()
+    page.get_by_role("button", name="Remove work block").click()
     page.get_by_role("button", name="Save changes").click()
     expect(page.get_by_role("button", name="Plan work for Research paper")).to_be_visible()
 
@@ -135,3 +135,48 @@ def test_drag_unplanned_task_to_day_and_move_work_block(page, base_url, course):
     saved = page.request.get(f"{base_url}/api/tasks/{task_id}").json()
     assert (saved["work_date"], saved["work_minutes"]) == (None, None)
     assert (saved["due_date"], saved["due_time"]) == ("2026-12-25", "17:00")
+
+
+def test_multiple_blocks_can_be_scheduled_and_moved_independently(page, base_url, course):
+    response = page.request.post(f"{base_url}/api/tasks", data={
+        "course_id": course["id"], "name": "Research paper", "due_date": "2026-12-25",
+        "work_date": "2026-12-21", "work_minutes": 45,
+    })
+    assert response.ok
+    task_url = f"{base_url}/api/tasks/{response.json()['id']}"
+    first_id = response.json()["work_blocks"][0]["id"]
+    page.clock.set_fixed_time(datetime(2026, 12, 21, 12, tzinfo=timezone.utc))
+    page.goto(base_url)
+    today = page.get_by_role("region", name="Today’s plan")
+    today.get_by_role("button", name="Research paper", exact=False).click()
+    page.get_by_role("button", name="Add work block").click()
+    second = page.get_by_role("group", name="Work block 2")
+    second.get_by_label("Work date").fill("2026-12-22")
+    second.get_by_label("Planned minutes").fill("90")
+    page.get_by_role("button", name="Save changes").click()
+    expect(today.get_by_text("45m planned")).to_be_visible()
+    page.get_by_role("button", name="Open weekly plan").click()
+
+    monday = page.get_by_role("region", name="Mon Dec 21")
+    tuesday = page.get_by_role("region", name="Tue Dec 22")
+    block = tuesday.get_by_role("button", name="Research paper 1h 30m")
+    expect(block).to_be_visible()
+    block.drag_to(monday)
+    expect(monday.get_by_text("2h 15m planned")).to_be_visible()
+    expect(tuesday.get_by_text("0m planned")).to_be_visible()
+
+    saved = page.request.get(task_url).json()["work_blocks"]
+    assert [(item["work_date"], item["work_minutes"]) for item in saved] == [
+        ("2026-12-21", 45), ("2026-12-21", 90),
+    ]
+    assert saved[0]["id"] == first_id
+    page.reload()
+    expect(today.get_by_text("2h 15m planned")).to_be_visible()
+    page.get_by_role("button", name="Open weekly plan").click()
+    unplanned = page.get_by_role("complementary", name="Unplanned")
+    monday.get_by_role("button", name="Research paper 1h 30m").drag_to(unplanned)
+    expect(monday.get_by_text("45m planned")).to_be_visible()
+    expect(unplanned.get_by_text("No unplanned tasks.")).to_be_visible()
+    updated = page.request.get(task_url).json()
+    assert updated["work_blocks"] == [saved[0]]
+    assert updated["due_date"] == "2026-12-25"

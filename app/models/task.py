@@ -3,6 +3,7 @@ from datetime import date, datetime, time, timezone
 from typing import List, Optional
 
 from app.extensions import db
+from app.models.work_block import WorkBlock
 
 
 class TaskType(str, enum.Enum):
@@ -80,15 +81,18 @@ class Task(db.Model):
     canvas_time_confirmed: db.Mapped[bool] = db.mapped_column(
         nullable=False, default=False, server_default=db.false()
     )
-    work_date: db.Mapped[Optional[date]]
-    work_minutes: db.Mapped[Optional[int]]
 
     course: db.Mapped["Course"] = db.relationship(back_populates="tasks")
     subtasks: db.Mapped[List["Subtask"]] = db.relationship(
         back_populates="task", cascade="all, delete-orphan", order_by="Subtask.id"
     )
+    work_blocks: db.Mapped[list[WorkBlock]] = db.relationship(
+        cascade="all, delete-orphan", lazy="selectin"
+    )
 
     def to_dict(self) -> dict:
+        blocks = sorted(self.work_blocks, key=lambda block: (block.work_date, block.id))
+        first = blocks[0] if blocks else None
         result = {
             "id": self.id,
             "course": self.course.to_dict(),
@@ -96,8 +100,9 @@ class Task(db.Model):
             "type": self.type.value,
             "due_date": self.due_date.isoformat(),
             "due_time": self.due_time.strftime("%H:%M"),
-            "work_date": self.work_date.isoformat() if self.work_date else None,
-            "work_minutes": self.work_minutes,
+            "work_date": first.work_date.isoformat() if first else None,
+            "work_minutes": first.work_minutes if first else None,
+            "work_blocks": [block.to_dict() for block in blocks],
             "priority": self.priority.value,
             "workload": self.workload.value,
             "weight": self.weight,
