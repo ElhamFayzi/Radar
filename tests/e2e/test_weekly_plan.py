@@ -29,3 +29,53 @@ def test_schedule_and_clear_work_without_moving_deadline(page, base_url, course)
     page.get_by_role("button", name="Clear work plan").click()
     page.get_by_role("button", name="Save changes").click()
     expect(page.get_by_role("button", name="Plan work for Research paper")).to_be_visible()
+
+
+def test_dashboard_todays_plan_links_to_weekly_board(page, base_url, course):
+    for name, day, minutes in [("Reading", "2026-12-21", 45), ("Essay", "2026-12-21", 90),
+                               ("Tomorrow’s work", "2026-12-22", 30)]:
+        assert page.request.post(f"{base_url}/api/tasks", data={
+            "course_id": course["id"], "name": name, "due_date": "2026-12-25",
+            "work_date": day, "work_minutes": minutes,
+        }).ok
+    page.clock.set_fixed_time(datetime(2026, 12, 21, 12, tzinfo=timezone.utc))
+    page.goto(base_url)
+    plan = page.get_by_role("region", name="Today’s plan")
+    expect(plan.get_by_text("2h 15m planned")).to_be_visible()
+    expect(plan.get_by_role("button", name="Reading", exact=False)).to_contain_text("45m")
+    expect(plan.get_by_text("Tomorrow’s work")).to_have_count(0)
+    plan.get_by_role("button", name="Open weekly plan").click()
+    expect(page.get_by_role("region", name="Mon Dec 21").get_by_text("2h 15m planned")).to_be_visible()
+
+
+def test_plan_scrolls_in_both_directions_and_keeps_position(page, base_url, course):
+    for name, day in [("Past reading", "2026-11-15"), ("Future paper", "2027-02-01")]:
+        assert page.request.post(f"{base_url}/api/tasks", data={
+            "course_id": course["id"], "name": name, "due_date": day,
+            "work_date": day, "work_minutes": 45,
+        }).ok
+    page.clock.set_fixed_time(datetime(2026, 12, 21, 12, tzinfo=timezone.utc))
+    page.goto(base_url)
+    page.get_by_role("button", name="Open weekly plan").click()
+    days = page.get_by_role("region", name="Scrollable planning days")
+    expect(days.get_by_role("region", name="Mon Dec 21")).to_be_in_viewport()
+
+    days.evaluate("element => { element.scrollLeft = 0; }")
+    past = days.get_by_role("button", name="Past reading 45m")
+    expect(past).to_be_attached()
+    past.scroll_into_view_if_needed()
+    expect(past).to_be_in_viewport()
+
+    page.get_by_role("button", name="Today", exact=True).click()
+    for _ in range(2):
+        size = days.evaluate("element => element.childElementCount")
+        days.evaluate("element => { element.scrollLeft = element.scrollWidth; }")
+        expect(days.locator(".plan-day")).to_have_count(size + 28)
+    future = days.get_by_role("button", name="Future paper 45m")
+    future.scroll_into_view_if_needed()
+    future.click()
+    page.get_by_label("Planned minutes").fill("75")
+    page.get_by_role("button", name="Save changes").click()
+    expect(days.get_by_role("button", name="Future paper 1h 15m")).to_be_in_viewport()
+    page.get_by_role("button", name="Today", exact=True).click()
+    expect(days.get_by_role("region", name="Mon Dec 21")).to_be_in_viewport()

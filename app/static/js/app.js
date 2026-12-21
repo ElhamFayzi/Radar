@@ -33,7 +33,7 @@ const state = {
   view: 'dashboard',
   tlMode: 'week',
   timelineView: 'deadlines',
-  planWeek: 0,
+  planPosition: 0,
   tasks: [],
   filters: { Course: 'All', Type: 'All', Priority: 'All', Status: 'All', Urgency: 'All', search: '', dueSoon: false },
   sortKey: 'due', sortDir: 1,
@@ -239,6 +239,20 @@ function filterBar(trailing) {
 
 /* ── views ───────────────────────────────────────────────── */
 
+function todaysPlanHtml() {
+  const tasks = state.tasks.filter(task => task.workDate === toISO(0));
+  const minutes = tasks.reduce((total, task) => total + task.workMinutes, 0);
+  return `<section class="card elev-sm panel todays-plan" aria-label="Today’s plan">
+    <h5>Today’s plan</h5>
+    ${tasks.length ? `<p class="muted-sm">${plannedDuration(minutes)} planned</p>
+      <ul>${tasks.map(task => `<li><button type="button" class="view-link" data-action="plan-task" data-id="${task.id}">
+        <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''} <span class="muted-sm">· ${esc(task.course)}</span></span>
+        <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
+      </button></li>`).join('')}</ul>` : '<p class="muted-sm">No work scheduled for today.</p>'}
+    <button type="button" class="btn btn-secondary" data-action="open-weekly-plan">Open weekly plan</button>
+  </section>`;
+}
+
 function viewDashboard() {
   const week = active().filter(t => t.off >= 0 && t.off <= 6);
   const hrs  = Math.round(week.reduce((a, t) => a + t.hoursEst, 0) * 10) / 10;
@@ -298,6 +312,7 @@ function viewDashboard() {
       </section>
 
       <div style="display:flex;flex-direction:column;gap:var(--space-6)">
+        ${todaysPlanHtml()}
         <section class="card elev-sm panel">
           <h5>This week's load</h5>
           <div class="week-bars">${bars}</div>
@@ -413,6 +428,7 @@ function viewKanban() {
 
 /* Timeline — day columns (rolling 7 / full 4 weeks) plus course lanes. */
 const LANE_SPAN = 28, LANE_DAY_W = 58;
+const PLAN_BUFFER_DAYS = 28;
 
 function timelineSwitch() {
   return `<div class="tl-head"><div class="seg" aria-label="Timeline view">
@@ -428,58 +444,106 @@ function plannedDuration(minutes) {
   return [hours ? `${hours}h` : '', remainder || !hours ? `${remainder}m` : ''].filter(Boolean).join(' ');
 }
 
+function planDateLabel(off) {
+  return dateFor(off).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function planDaysHtml(first, count) {
+  const workByDate = new Map();
+  const deadlinesByDay = new Map();
+  for (const task of all()) {
+    if (task.workDate) {
+      if (!workByDate.has(task.workDate)) workByDate.set(task.workDate, []);
+      workByDate.get(task.workDate).push(task);
+    }
+    if (task.status !== 'Done') {
+      if (!deadlinesByDay.has(task.off)) deadlinesByDay.set(task.off, []);
+      deadlinesByDay.get(task.off).push(task);
+    }
+  }
+  return Array.from({ length: count }, (_, index) => {
+    const off = first + index;
+    const iso = toISO(off);
+    const work = workByDate.get(iso) || [];
+    const deadlines = deadlinesByDay.get(off) || [];
+    const minutes = work.reduce((total, task) => total + task.workMinutes, 0);
+    return `<section class="tl-col plan-day${off === 0 ? ' today' : ''}" data-plan-day="${off}" aria-label="${esc(fmt(off))}">
+      <div class="tl-col-head">
+        <div class="tl-dow">${off === 0 ? 'Today' : DOW[dateFor(off).getDay()]}</div>
+        <div class="tl-date">${esc(planDateLabel(off))}</div>
+        <div class="muted-sm">${plannedDuration(minutes)} planned</div>
+      </div>
+      <div class="plan-day-body">
+        ${work.map(task => `<button type="button" class="plan-work-card" data-action="plan-task"
+          data-id="${task.id}" style="--c:${task.color}">
+          <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''}</span>
+          <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
+        </button>`).join('')}
+        ${deadlines.map(task => `<button type="button" class="plan-deadline" data-action="edit"
+          data-id="${task.id}" style="--c:${task.color}">
+          Due ${task.dueTime} · ${esc(task.name)}
+        </button>`).join('')}
+      </div>
+    </section>`;
+  }).join('');
+}
+
 function viewWeeklyPlan() {
   const tasks = all();
-  const pending = tasks.filter(task => task.status !== 'Done');
-  const first = state.planWeek * 7;
-  const dateLabel = off => dateFor(off).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  const unplanned = pending.filter(task => !task.workDate).sort((a, b) => b.score - a.score);
+  const first = Math.floor(state.planPosition) - PLAN_BUFFER_DAYS;
+  const unplanned = tasks.filter(task => task.status !== 'Done' && !task.workDate).sort((a, b) => b.score - a.score);
   return `<div class="view-pad plan-view">
     ${timelineSwitch()}
     <div class="plan-toolbar">
       <button type="button" class="btn btn-secondary" data-action="plan-week" data-offset="-1" aria-label="Previous week">‹</button>
-      <strong>${esc(dateLabel(first))}–${esc(dateLabel(first + 6))}</strong>
+      <strong id="plan-visible-dates"></strong>
       <button type="button" class="btn btn-secondary" data-action="plan-week" data-offset="1" aria-label="Next week">›</button>
-      ${state.planWeek ? '<button type="button" class="btn btn-ghost" data-action="plan-current">Today</button>' : ''}
+      <button type="button" class="btn btn-ghost" data-action="plan-current">Today</button>
     </div>
     <div class="plan-layout">
-      <div class="plan-days">
-        ${Array.from({ length: 7 }, (_, index) => {
-          const off = first + index;
-          const iso = toISO(off);
-          const work = tasks.filter(task => task.workDate === iso);
-          const deadlines = pending.filter(task => task.off === off);
-          const minutes = work.reduce((total, task) => total + task.workMinutes, 0);
-          return `<section class="tl-col plan-day${off === 0 ? ' today' : ''}" aria-label="${esc(fmt(off))}">
-            <div class="tl-col-head">
-              <div class="tl-dow">${off === 0 ? 'Today' : DOW[dateFor(off).getDay()]}</div>
-              <div class="tl-date">${esc(dateLabel(off))}</div>
-              <div class="muted-sm">${plannedDuration(minutes)} planned</div>
-            </div>
-            <div class="plan-day-body">
-              ${work.map(task => `<button type="button" class="plan-work-card" data-action="plan-task"
-                data-id="${task.id}" style="--c:${task.color}">
-                <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''}</span>
-                <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
-              </button>`).join('')}
-              ${deadlines.map(task => `<button type="button" class="plan-deadline" data-action="edit"
-                data-id="${task.id}" style="--c:${task.color}">
-                Due ${task.dueTime} · ${esc(task.name)}
-              </button>`).join('')}
-            </div>
-          </section>`;
-        }).join('')}
+      <div class="plan-days" role="region" aria-label="Scrollable planning days" tabindex="0">
+        ${planDaysHtml(first, PLAN_BUFFER_DAYS * 2 + 1)}
       </div>
       <aside class="card panel plan-unplanned" aria-label="Unplanned">
         <h5>Unplanned <span class="muted-sm">${unplanned.length}</span></h5>
         ${unplanned.length ? `<ul>${unplanned.map(task => `<li>
           <span>${esc(task.name)} <span class="muted-sm">· ${esc(task.dueLabel)}</span></span>
           <button type="button" class="btn btn-ghost" data-action="plan-task" data-id="${task.id}"
-            data-day="${toISO(first)}" aria-label="Plan work for ${esc(task.name)}">Plan work</button>
+            aria-label="Plan work for ${esc(task.name)}">Plan work</button>
         </li>`).join('')}</ul>` : '<p class="muted-sm">No unplanned tasks.</p>'}
       </aside>
     </div>
   </div>`;
+}
+
+function mountPlanScroller() {
+  const scroller = document.querySelector('.plan-days');
+  if (!scroller) return;
+  const dayWidth = scroller.children[1].offsetLeft - scroller.firstElementChild.offsetLeft;
+  const firstOffset = () => Number(scroller.firstElementChild.dataset.planDay);
+  const lastOffset = () => Number(scroller.lastElementChild.dataset.planDay);
+  const dateRange = document.getElementById('plan-visible-dates');
+  const updatePosition = () => {
+    state.planPosition = firstOffset() + scroller.scrollLeft / dayWidth;
+    const first = Math.floor(state.planPosition);
+    const last = Math.min(lastOffset(), Math.ceil(state.planPosition + scroller.clientWidth / dayWidth) - 1);
+    dateRange.textContent = first === last
+      ? planDateLabel(first)
+      : `${planDateLabel(first)} – ${planDateLabel(last)}`;
+  };
+
+  scroller.scrollLeft = (state.planPosition - firstOffset()) * dayWidth;
+  updatePosition();
+  scroller.addEventListener('scroll', () => {
+    if (scroller.scrollLeft < dayWidth * 2) {
+      const left = scroller.scrollLeft;
+      scroller.insertAdjacentHTML('afterbegin', planDaysHtml(firstOffset() - PLAN_BUFFER_DAYS, PLAN_BUFFER_DAYS));
+      scroller.scrollLeft = left + dayWidth * PLAN_BUFFER_DAYS;
+    } else if (scroller.scrollWidth - scroller.clientWidth - scroller.scrollLeft < dayWidth * 2) {
+      scroller.insertAdjacentHTML('beforeend', planDaysHtml(lastOffset() + 1, PLAN_BUFFER_DAYS));
+    }
+    updatePosition();
+  }, { passive: true });
 }
 
 function viewTimeline() {
@@ -1345,6 +1409,7 @@ function render() {
     state.view === 'timeline'  ? viewTimeline() :
     state.view === 'settings'  ? viewSettings() : viewArchive();
 
+  mountPlanScroller();
   renderParseBar();
   renderModal();
 }
@@ -1364,11 +1429,16 @@ document.addEventListener('click', e => {
   }
 
   switch (el.dataset.action) {
+    case 'open-weekly-plan':
+      state.view = 'timeline';
+      state.timelineView = 'plan';
+      state.planPosition = 0;
+      return render();
     case 'plan-week':
-      state.planWeek += Number(el.dataset.offset);
+      state.planPosition = Math.floor(state.planPosition) + Number(el.dataset.offset) * 7;
       return render();
     case 'plan-current':
-      state.planWeek = 0;
+      state.planPosition = 0;
       return render();
     case 'plan-duration':
       state.form.workMinutes = el.dataset.value;
@@ -1453,7 +1523,7 @@ document.addEventListener('click', e => {
       state.form = { name: t.name, course: t.course, type: t.type, date: toISO(t.off), time: t.time,
                      priority: t.priority, workload: t.workload, weight: t.weight == null ? '' : String(t.weight),
                      status: t.status, reminder: t.reminder, recurring: t.recurring, notes: t.notes, canvas: t.canvas,
-                     workDate: t.workDate || (planning ? el.dataset.day || toISO(0) : ''),
+                     workDate: t.workDate || (planning ? toISO(state.view === 'timeline' ? Math.floor(state.planPosition) : 0) : ''),
                      workMinutes: t.workMinutes ?? (planning ? WORKLOAD_HOURS[t.workload] * 60 : ''),
                      subtasks: t.subtasks.map(s => ({ ...s })) };
       renderModal();
