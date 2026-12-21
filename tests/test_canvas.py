@@ -70,6 +70,7 @@ def test_canvas_import_refresh_and_failed_fetch(client, feed):
     assert tasks["Quiz"]["canvas"]["description"] == "Plain text\nSecond line"
     task_url = f"/api/tasks/{tasks['Quiz']['id']}"
     assert client.patch(task_url, json={"notes": "Local notes", "status": "Done"}).status_code == 200
+    assert client.patch(task_url, json={"work_date": "2026-11-06", "work_minutes": 90}).status_code == 200
 
     feed["content"] = calendar(
         assignment(1, ":20261110T120000Z", "Revised quiz"),
@@ -81,6 +82,7 @@ def test_canvas_import_refresh_and_failed_fetch(client, feed):
     updated = client.get(task_url).json
     assert (updated["name"], updated["due_date"], updated["due_time"]) == ("Revised quiz", "2026-11-10", "07:00")
     assert (updated["notes"], updated["status"]) == ("Local notes", "Done")
+    assert (updated["work_date"], updated["work_minutes"]) == ("2026-11-06", 90)
     assert len(client.get("/api/tasks").json) == 3
     status = client.get("/api/canvas").json
     assert "feed_url" not in status

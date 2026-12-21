@@ -130,6 +130,22 @@ def _apply_task_payload(task, data):
     if "weight" in data:
         task.weight = None if data["weight"] in (None, "") else float(data["weight"])
 
+    if "work_date" in data or "work_minutes" in data:
+        work_date = data.get("work_date", task.work_date.isoformat() if task.work_date else None)
+        minutes = data.get("work_minutes", task.work_minutes)
+        if work_date is None and minutes is None:
+            task.work_date = task.work_minutes = None
+        else:
+            try:
+                work_day = date.fromisoformat(work_date)
+                if work_day.isoformat() != work_date:
+                    raise ValueError
+            except (TypeError, ValueError):
+                return "Choose a work date in YYYY-MM-DD format."
+            if type(minutes) is not int or not 1 <= minutes <= 1440:
+                return "Planned minutes must be a whole number from 1 to 1440."
+            task.work_date, task.work_minutes = work_day, minutes
+
     if "notes" in data:
         task.notes = data["notes"]
 

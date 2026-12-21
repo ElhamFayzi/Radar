@@ -32,6 +32,8 @@ const WORKLOAD_DAYS  = { Light: 1,   Moderate: 2,   Heavy: 3 };
 const state = {
   view: 'dashboard',
   tlMode: 'week',
+  timelineView: 'deadlines',
+  planWeek: 0,
   tasks: [],
   filters: { Course: 'All', Type: 'All', Priority: 'All', Status: 'All', Urgency: 'All', search: '', dueSoon: false },
   sortKey: 'due', sortDir: 1,
@@ -80,6 +82,8 @@ function fromApi(t) {
     type: t.type,
     off: toOffset(t.due_date),
     time: t.due_time,
+    workDate: t.work_date,
+    workMinutes: t.work_minutes,
     priority: t.priority,
     workload: t.workload,
     weight: t.weight,
@@ -410,7 +414,76 @@ function viewKanban() {
 /* Timeline — day columns (rolling 7 / full 4 weeks) plus course lanes. */
 const LANE_SPAN = 28, LANE_DAY_W = 58;
 
+function timelineSwitch() {
+  return `<div class="tl-head"><div class="seg" aria-label="Timeline view">
+    ${[['deadlines', 'Deadlines'], ['plan', 'Plan']].map(([mode, label]) => `<label class="seg-opt">
+      <input type="radio" name="timeline-view" value="${mode}"${state.timelineView === mode ? ' checked' : ''}>${label}
+    </label>`).join('')}
+  </div></div>`;
+}
+
+function plannedDuration(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return [hours ? `${hours}h` : '', remainder || !hours ? `${remainder}m` : ''].filter(Boolean).join(' ');
+}
+
+function viewWeeklyPlan() {
+  const tasks = all();
+  const pending = tasks.filter(task => task.status !== 'Done');
+  const first = state.planWeek * 7;
+  const dateLabel = off => dateFor(off).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const unplanned = pending.filter(task => !task.workDate).sort((a, b) => b.score - a.score);
+  return `<div class="view-pad plan-view">
+    ${timelineSwitch()}
+    <div class="plan-toolbar">
+      <button type="button" class="btn btn-secondary" data-action="plan-week" data-offset="-1" aria-label="Previous week">‹</button>
+      <strong>${esc(dateLabel(first))}–${esc(dateLabel(first + 6))}</strong>
+      <button type="button" class="btn btn-secondary" data-action="plan-week" data-offset="1" aria-label="Next week">›</button>
+      ${state.planWeek ? '<button type="button" class="btn btn-ghost" data-action="plan-current">Today</button>' : ''}
+    </div>
+    <div class="plan-layout">
+      <div class="plan-days">
+        ${Array.from({ length: 7 }, (_, index) => {
+          const off = first + index;
+          const iso = toISO(off);
+          const work = tasks.filter(task => task.workDate === iso);
+          const deadlines = pending.filter(task => task.off === off);
+          const minutes = work.reduce((total, task) => total + task.workMinutes, 0);
+          return `<section class="tl-col plan-day${off === 0 ? ' today' : ''}" aria-label="${esc(fmt(off))}">
+            <div class="tl-col-head">
+              <div class="tl-dow">${off === 0 ? 'Today' : DOW[dateFor(off).getDay()]}</div>
+              <div class="tl-date">${esc(dateLabel(off))}</div>
+              <div class="muted-sm">${plannedDuration(minutes)} planned</div>
+            </div>
+            <div class="plan-day-body">
+              ${work.map(task => `<button type="button" class="plan-work-card" data-action="plan-task"
+                data-id="${task.id}" style="--c:${task.color}">
+                <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''}</span>
+                <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
+              </button>`).join('')}
+              ${deadlines.map(task => `<button type="button" class="plan-deadline" data-action="edit"
+                data-id="${task.id}" style="--c:${task.color}">
+                Due ${task.dueTime} · ${esc(task.name)}
+              </button>`).join('')}
+            </div>
+          </section>`;
+        }).join('')}
+      </div>
+      <aside class="card panel plan-unplanned" aria-label="Unplanned">
+        <h5>Unplanned <span class="muted-sm">${unplanned.length}</span></h5>
+        ${unplanned.length ? `<ul>${unplanned.map(task => `<li>
+          <span>${esc(task.name)} <span class="muted-sm">· ${esc(task.dueLabel)}</span></span>
+          <button type="button" class="btn btn-ghost" data-action="plan-task" data-id="${task.id}"
+            data-day="${toISO(first)}" aria-label="Plan work for ${esc(task.name)}">Plan work</button>
+        </li>`).join('')}</ul>` : '<p class="muted-sm">No unplanned tasks.</p>'}
+      </aside>
+    </div>
+  </div>`;
+}
+
 function viewTimeline() {
+  if (state.timelineView === 'plan') return viewWeeklyPlan();
   const span = state.tlMode === 'week' ? 7 : LANE_SPAN;
   const act = filtered();
 
@@ -437,6 +510,7 @@ function viewTimeline() {
   }).join('');
 
   return `<div class="view-pad">
+    ${timelineSwitch()}
     <div class="tl-head">
       <div class="seg">
         ${[['week', 'Rolling 7 days'], ['full', 'Full timeline']].map(([m, label]) => `<label class="seg-opt">
@@ -918,7 +992,7 @@ function viewSettings() {
 
 function blankForm() {
   return { name: '', course: Object.keys(COURSES)[0] || '', type: 'Homework', date: toISO(2), time: '23:59',
-           priority: 'Medium', workload: 'Moderate', weight: '', status: 'Not Started',
+           priority: 'Medium', workload: 'Moderate', weight: '', status: 'Not Started', workDate: '', workMinutes: '',
            reminder: state.settings.default_reminder, recurring: false, notes: '', subtasks: [] };
 }
 
@@ -958,6 +1032,19 @@ function taskDialogHtml() {
           <div class="field"><label>Type</label>${sel('type', TYPES, f.type)}</div>
           <div class="field"><label>Due date</label><input class="input" type="date" data-form="date" value="${f.date}" ${f.canvas ? 'readonly' : ''}></div>
           <div class="field"><label>Due time</label><input class="input" type="time" data-form="time" value="${f.time}" ${f.canvas ? 'readonly' : ''}></div>
+        </div>
+        <hr class="hr">
+        <div class="group-kicker">Work plan</div>
+        <div class="form-grid">
+          <div class="field"><label for="work-date">Work date</label>
+            <input id="work-date" class="input" type="date" data-form="workDate" value="${esc(f.workDate)}"></div>
+          <div class="field"><label for="work-minutes">Planned minutes</label>
+            <input id="work-minutes" class="input" type="number" min="1" max="1440" step="1" data-form="workMinutes"
+              value="${esc(f.workMinutes)}" placeholder="${WORKLOAD_HOURS[f.workload] * 60}">
+            <div class="choice-row">${[30, 60, 120].map(minutes => `<button type="button" class="choice"
+              data-action="plan-duration" data-value="${minutes}" aria-pressed="${Number(f.workMinutes) === minutes}">${plannedDuration(minutes)}</button>`).join('')}</div>
+          </div>
+          <button type="button" class="btn btn-ghost" data-action="plan-clear">Clear work plan</button>
         </div>
         <hr class="hr">
         <div class="group-kicker">Details</div>
@@ -1077,6 +1164,7 @@ async function confirmDeleteCourse() {
 async function saveTask() {
   await withErrorAlert(async () => {
     const f = state.form;
+    if (!f.workDate && f.workMinutes) throw new Error('Choose a work date for your planned minutes.');
     const payload = {
       course_id: COURSE_IDS[f.course],
       name: f.name || 'Untitled task',
@@ -1089,7 +1177,9 @@ async function saveTask() {
       status: f.status,
       notes: f.notes,
       recurring: f.recurring,
-      reminder: f.reminder
+      reminder: f.reminder,
+      work_date: f.workDate || null,
+      work_minutes: f.workDate ? Number(f.workMinutes || WORKLOAD_HOURS[f.workload] * 60) : null
     };
 
     if (state.editingId) {
@@ -1274,6 +1364,18 @@ document.addEventListener('click', e => {
   }
 
   switch (el.dataset.action) {
+    case 'plan-week':
+      state.planWeek += Number(el.dataset.offset);
+      return render();
+    case 'plan-current':
+      state.planWeek = 0;
+      return render();
+    case 'plan-duration':
+      state.form.workMinutes = el.dataset.value;
+      return renderModal();
+    case 'plan-clear':
+      state.form.workDate = state.form.workMinutes = '';
+      return renderModal();
     case 'canvas-inbox-toggle':
       state.canvas.inboxOpen = !state.canvas.inboxOpen;
       return render();
@@ -1343,14 +1445,20 @@ document.addEventListener('click', e => {
         await refreshTasks();
         render();
       });
+    case 'plan-task':
     case 'edit': {
       const t = state.tasks.find(x => x.id === id);
+      const planning = el.dataset.action === 'plan-task';
       state.modal = true; state.editingId = id;
       state.form = { name: t.name, course: t.course, type: t.type, date: toISO(t.off), time: t.time,
                      priority: t.priority, workload: t.workload, weight: t.weight == null ? '' : String(t.weight),
                      status: t.status, reminder: t.reminder, recurring: t.recurring, notes: t.notes, canvas: t.canvas,
+                     workDate: t.workDate || (planning ? el.dataset.day || toISO(0) : ''),
+                     workMinutes: t.workMinutes ?? (planning ? WORKLOAD_HOURS[t.workload] * 60 : ''),
                      subtasks: t.subtasks.map(s => ({ ...s })) };
-      return renderModal();
+      renderModal();
+      if (planning) document.getElementById('work-date').focus();
+      return;
     }
     case 'add-task':
       state.modal = true; state.editingId = null; state.form = blankForm();
@@ -1440,6 +1548,7 @@ document.addEventListener('change', e => {
   }
   if (t.dataset.filter) { state.filters[t.dataset.filter] = t.value; return render(); }
   if (t.name === 'tlmode') { state.tlMode = t.value; return render(); }
+  if (t.name === 'timeline-view') { state.timelineView = t.value; return render(); }
   if (t.dataset.statusSelect) {
     const id = +t.dataset.statusSelect;
     return withErrorAlert(async () => {
