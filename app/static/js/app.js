@@ -20,6 +20,10 @@ const REMINDERS = ['No reminder', 'Day of', '1 day before', '2 days before', '1 
 const BAND_COLOR = { Critical: '#e05f6f', Urgent: '#e0904f', Watch: '#d9b25f', Calm: '#8fd6b4', Done: '#9397ab' };
 const BAND_ICON  = { Critical: '▲', Urgent: '◆', Watch: '●', Calm: '○', Done: '✓' };
 const OVERDUE    = '#e05f6f';
+const CANVAS_REFRESH_MS = 30 * 60 * 1000;
+let canvasTimer;
+let canvasRenderTimer;
+let canvasRefreshDue = 0;
 
 /* Workload → estimated hours, and the working window a lane block spans. */
 const WORKLOAD_HOURS = { Light: 1.5, Moderate: 3.5, Heavy: 7 };
@@ -36,7 +40,8 @@ const state = {
   courseModal: false, courseForm: null,
   deleteCourseModal: false, deleteCourseForm: null,
   dragId: null, dragOver: null,
-  settings: { default_reminder: '2 days before' }
+  settings: { default_reminder: '2 days before' },
+  canvas: { status: null, preview: null, feed: '', mappings: {}, links: {}, busy: false, message: '' }
 };
 
 const COURSE_SWATCHES = [
@@ -76,6 +81,7 @@ function fromApi(t) {
     weight: t.weight,
     status: t.status,
     notes: t.notes || '',
+    canvas: t.canvas,
     subtasks: (t.subtasks || []).map(st => ({ id: st.id, text: st.text, done: st.done })),
     recurring: t.recurring,
     reminder: t.reminder,
@@ -85,7 +91,7 @@ function fromApi(t) {
 
 async function refreshCourses() {
   const courses = await api('GET', '/courses');
-  COURSES = {}; COURSE_IDS = {};
+  COURSES = Object.create(null); COURSE_IDS = Object.create(null);
   courses.forEach(c => { COURSES[c.name] = c.color; COURSE_IDS[c.name] = c.id; });
 }
 
@@ -215,7 +221,7 @@ function filterBar(trailing) {
       value="${esc(state.filters.search || '')}" style="max-width:200px">
     ${filterDefs().map(([label, opts]) => `<label>${label}
       <select class="input" data-filter="${label}">
-        ${opts.map(o => `<option${o === state.filters[label] ? ' selected' : ''}>${o}</option>`).join('')}
+        ${opts.map(o => `<option${o === state.filters[label] ? ' selected' : ''}>${esc(o)}</option>`).join('')}
       </select></label>`).join('')}
     <button type="button" class="btn btn-secondary" data-action="filter-due-soon" aria-pressed="${state.filters.dueSoon}">Due by tomorrow</button>
     <button type="button" class="btn btn-ghost" data-action="reset-filters">Reset</button>
@@ -474,7 +480,7 @@ function courseLanes() {
     return `<div class="lane-row">
       <div class="lane-label" style="min-height:${height}px">
         <span class="course-swatch" style="--c:${COURSES[name]};height:15px;width:3px"></span>
-        <span style="min-width:0"><span class="lane-name">${name}</span>
+        <span style="min-width:0"><span class="lane-name">${esc(name)}</span>
         <span class="lane-count">${blocks.length} ${blocks.length === 1 ? 'item' : 'items'}</span></span>
       </div>
       <div class="lane-track" style="width:${trackW}px;height:${height}px">
@@ -517,11 +523,173 @@ function viewArchive() {
   </div>`;
 }
 
+function canvasSettingsHtml() {
+  const { status, preview, mappings, links, busy, message } = state.canvas;
+  const disabled = busy ? 'disabled' : '';
+  return `<section class="settings-section">
+    <h5>Canvas</h5>
+    <p class="muted-sm">${status?.connected
+      ? `Last synced ${esc(new Date(status.last_synced_at).toLocaleString())}`
+      : 'Copy your Calendar Feed link from the Canvas Calendar sidebar.'}</p>
+    <div class="field">
+      <label for="canvas-feed">Canvas calendar feed link</label>
+      <input id="canvas-feed" class="input" type="password" autocomplete="off"
+        placeholder="${status?.connected ? 'Leave blank to use the saved feed' : 'https://your-school.instructure.com/feeds/…'}"
+        value="${esc(state.canvas.feed)}" ${disabled}>
+    </div>
+    <div class="choice-row" style="margin-top:10px">
+      <button type="button" class="btn btn-secondary" data-action="canvas-preview" ${disabled}>Preview import</button>
+      ${status?.connected ? `<button type="button" class="btn btn-primary" data-action="canvas-sync" ${disabled}>Sync now</button>` : ''}
+    </div>
+    ${status?.connected ? `<div class="field" style="margin-top:10px">
+      <label><input type="checkbox" id="canvas-auto-sync" ${status.auto_sync ? 'checked' : ''} ${disabled}>
+        Automatically sync Canvas</label>
+      <p class="muted-sm">Refreshes when you open Radar and every 30 minutes while it stays open.</p>
+    </div>` : ''}
+    <p class="muted-sm" role="status">${esc(message)}</p>
+    ${preview?.courses.length ? `
+      <p class="muted-sm">Deadlines shown in ${esc(preview.timezone)}.</p>
+      ${preview.courses.map(course => `
+        <fieldset style="margin:12px 0">
+          <legend>${esc(course.label)}</legend>
+          <label>Radar course
+            <select class="input" data-canvas-map="${esc(course.id)}" ${disabled}>
+              <option value="new" ${mappings[course.id] === 'new' ? 'selected' : ''}>Create course</option>
+              <option value="skip" ${mappings[course.id] === 'skip' ? 'selected' : ''}>Skip course</option>
+              ${Object.entries(COURSE_IDS).map(([name, id]) =>
+                `<option value="${id}" ${mappings[course.id] === id ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+            </select>
+          </label>
+          ${mappings[course.id] === 'skip' ? '' : `<ul>
+            ${course.assignments.map(item => {
+              const matches = item.matches.filter(match => match.course_id === mappings[course.id]);
+              return `<li>
+                <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>
+                <span class="muted-sm"> · ${esc(item.due_date)} ${esc(item.due_time)}${item.assumed_time ? ' (assumed)' : ''}
+                  · ${esc(item.status)}</span>
+                ${matches.length ? `<label>Existing task
+                  <select class="input" data-canvas-link="${esc(item.uid)}" ${disabled}>
+                    <option value="">Create separate task</option>
+                    ${matches.map(match => `<option value="${match.id}" ${links[item.uid] === match.id ? 'selected' : ''}>
+                      Link matching task #${match.id}</option>`).join('')}
+                  </select></label>` : ''}
+              </li>`;
+            }).join('')}
+          </ul>`}
+        </fieldset>`).join('')}
+      <button type="button" class="btn btn-primary" data-action="canvas-confirm" ${disabled}>Confirm import</button>` : ''}
+  </section>`;
+}
+
+function scheduleCanvasRefresh(delay = Math.max(0, canvasRefreshDue - Date.now())) {
+  clearTimeout(canvasTimer);
+  if (state.canvas.status?.auto_sync) {
+    canvasTimer = setTimeout(runCanvasRefresh, delay);
+  }
+}
+
+function canvasRefreshWouldInterrupt() {
+  return state.modal || state.courseModal || state.deleteCourseModal
+    || state.dragId != null || document.activeElement?.matches('input, select, textarea, [contenteditable="true"]');
+}
+
+function renderAfterCanvasRefresh() {
+  if (canvasRefreshWouldInterrupt()) {
+    canvasRenderTimer = setTimeout(renderAfterCanvasRefresh, 1000);
+  } else {
+    render();
+  }
+}
+
+function runCanvasRefresh() {
+  const canvas = state.canvas;
+  if (!canvas.status?.auto_sync) return;
+  if (Date.now() < canvasRefreshDue) return scheduleCanvasRefresh();
+  if (canvas.busy || canvas.preview || canvasRefreshWouldInterrupt()) {
+    return scheduleCanvasRefresh(15_000);
+  }
+  return canvasAction('canvas-sync', true);
+}
+
+async function setCanvasAutoSync(enabled) {
+  const canvas = state.canvas;
+  if (canvas.busy) return;
+  canvas.busy = true;
+  render();
+  try {
+    canvas.status = await api('PATCH', '/canvas', { auto_sync: enabled });
+    canvas.message = enabled ? 'Automatic Canvas sync is on.' : 'Automatic Canvas sync is off.';
+    if (enabled) canvasRefreshDue = 0;
+  } catch (error) {
+    canvas.message = error.message;
+  } finally {
+    canvas.busy = false;
+    scheduleCanvasRefresh();
+    render();
+  }
+}
+
+async function canvasAction(action, automatic = false) {
+  const canvas = state.canvas;
+  if (canvas.busy) return;
+  const body = {};
+  if (automatic) body.automatic = true;
+  if (action !== 'canvas-sync' && canvas.feed.trim()) body.feed_url = canvas.feed.trim();
+  if (action === 'canvas-confirm') {
+    body.snapshot = canvas.preview.snapshot;
+    body.mappings = canvas.mappings;
+    body.links = canvas.links;
+  }
+  canvas.busy = true;
+  canvas.message = action === 'canvas-preview' ? 'Reading Canvas calendar…'
+    : automatic ? 'Refreshing Canvas automatically…' : 'Syncing Canvas…';
+  if (action !== 'canvas-confirm') canvas.preview = null;
+  if (!automatic || state.view === 'settings') render();
+  try {
+    if (action === 'canvas-preview') {
+      canvas.preview = await api('POST', '/canvas/preview', body);
+      canvas.mappings = Object.fromEntries(canvas.preview.courses.map(course => [course.id, course.mapping]));
+      canvas.links = {};
+      canvas.message = canvas.preview.courses.length ? 'Review the courses below.' : 'No assignments found in this feed.';
+    } else {
+      const result = await api('POST', '/canvas/sync', body);
+      canvas.status = result;
+      if (result.paused) {
+        canvas.message = 'Automatic Canvas sync is off.';
+        return;
+      }
+      if (!automatic) {
+        canvas.feed = '';
+        canvas.preview = null;
+      }
+      canvas.message = `${result.added} added, ${result.updated} updated, ${result.linked} linked, ${result.unchanged} unchanged, ${result.skipped} skipped.`;
+      if (result.unmapped) canvas.message += ' Preview the import to map new or removed courses.';
+      try {
+        await Promise.all([refreshCourses(), refreshTasks()]);
+      } catch {
+        canvas.message += ' Reload Radar to refresh the tracker.';
+      }
+    }
+  } catch (error) {
+    canvas.message = automatic ? `Automatic sync failed. ${error.message}` : error.message;
+  } finally {
+    canvas.busy = false;
+    if (action !== 'canvas-preview') {
+      canvasRefreshDue = Date.now() + CANVAS_REFRESH_MS;
+      scheduleCanvasRefresh();
+    }
+    if (automatic) renderAfterCanvasRefresh();
+    else render();
+  }
+}
+
 function viewSettings() {
   const feedUrl = `${location.origin}/export.ics`;
   const reminderOptions = REMINDERS.filter(r => r !== 'No reminder');
 
   return `<div class="view-pad">
+    ${canvasSettingsHtml()}
+    <hr class="hr">
     <section class="settings-section">
       <h5>Calendar export</h5>
       <p class="muted-sm">A read-only iCal feed of every active task. Due date and time become the event; notes and weight travel in the description.</p>
@@ -582,7 +750,7 @@ function renderModal() {
 function taskDialogHtml() {
   const f = state.form;
   const preview = enrich({ ...f, off: toOffset(f.date), weight: +f.weight || null, subtasks: f.subtasks });
-  const sel = (name, opts, value) => `<select class="input" data-form="${name}">${opts.map(o => `<option${o === value ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
+  const sel = (name, opts, value) => `<select class="input" data-form="${name}">${opts.map(o => `<option${o === value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
   const choices = (name, opts) => `<div class="choice-row">${opts.map(o =>
     `<button type="button" class="choice" data-choice="${name}" data-value="${o}" aria-pressed="${f[name] === o}">${o}</button>`).join('')}</div>`;
 
@@ -593,14 +761,20 @@ function taskDialogHtml() {
         <button class="btn btn-icon" data-action="close-modal" style="margin-left:auto">✕</button>
       </div>
       <div class="dialog-scroll">
+        ${f.canvas ? `<div class="field">
+          <a href="${esc(f.canvas.url)}" target="_blank" rel="noopener noreferrer">Open in Canvas</a>
+          <p class="muted-sm">Canvas manages the title, course, and deadline.${f.canvas.assumed_time ? ' Due time assumed to be 11:59 PM.' : ''}</p>
+          ${f.canvas.description ? `<details><summary>Canvas instructions</summary>
+            <div style="white-space:pre-wrap">${esc(f.canvas.description)}</div></details>` : ''}
+        </div>` : ''}
         <div class="group-kicker">Basics</div>
         <div class="form-grid">
           <div class="field span-2"><label>Assignment name</label>
-            <input class="input" data-form="name" value="${esc(f.name)}" placeholder="Problem Set 6"></div>
-          <div class="field"><label>Course</label>${sel('course', Object.keys(COURSES), f.course)}</div>
+            <input class="input" data-form="name" value="${esc(f.name)}" placeholder="Problem Set 6" ${f.canvas ? 'readonly' : ''}></div>
+          <div class="field"><label>Course</label>${f.canvas ? `<span>${esc(f.course)}</span>` : sel('course', Object.keys(COURSES), f.course)}</div>
           <div class="field"><label>Type</label>${sel('type', TYPES, f.type)}</div>
-          <div class="field"><label>Due date</label><input class="input" type="date" data-form="date" value="${f.date}"></div>
-          <div class="field"><label>Due time</label><input class="input" type="time" data-form="time" value="${f.time}"></div>
+          <div class="field"><label>Due date</label><input class="input" type="date" data-form="date" value="${f.date}" ${f.canvas ? 'readonly' : ''}></div>
+          <div class="field"><label>Due time</label><input class="input" type="time" data-form="time" value="${f.time}" ${f.canvas ? 'readonly' : ''}></div>
         </div>
         <hr class="hr">
         <div class="group-kicker">Details</div>
@@ -611,7 +785,7 @@ function taskDialogHtml() {
           <div class="field"><label>Status</label>${sel('status', STATUSES, f.status)}</div>
           <div class="field"><label>Reminder lead time</label>${sel('reminder', REMINDERS, f.reminder)}</div>
           <div class="field"><label>Repeat</label>
-            <label class="radio" style="min-height:36px"><input type="checkbox" data-form="recurring"${f.recurring ? ' checked' : ''}>
+            <label class="radio" style="min-height:36px"><input type="checkbox" data-form="recurring"${f.recurring ? ' checked' : ''} ${f.canvas ? 'disabled' : ''}>
               <span class="dot" style="border-radius:4px"></span><span>Weekly</span></label></div>
           <div class="field span-2"><label>Notes — links welcome</label>
             <textarea class="input" data-form="notes" placeholder="Rubric, readings, submission link…" style="min-height:64px">${esc(f.notes)}</textarea></div>
@@ -736,6 +910,9 @@ async function saveTask() {
     };
 
     if (state.editingId) {
+      if (f.canvas) {
+        for (const field of ['course_id', 'name', 'due_date', 'due_time', 'recurring']) delete payload[field];
+      }
       await api('PATCH', `/tasks/${state.editingId}`, payload);
       /* Subtasks have no bulk-update endpoint: toggle/rename existing ones
        * by id, and create any the user added in this edit session. */
@@ -859,6 +1036,7 @@ const TITLES = {
 };
 
 function render() {
+  clearTimeout(canvasRenderTimer);
   const od = overdues();
 
   document.getElementById('nav').innerHTML = NAV.map(([v, label, icon]) => `
@@ -869,12 +1047,12 @@ function render() {
 
   document.getElementById('course-legend').innerHTML = Object.keys(COURSES).map(name => `
     <div class="course-item-row">
-      <button type="button" class="course-edit-btn" data-action="edit-course" data-course="${name}"
+      <button type="button" class="course-edit-btn" data-action="edit-course" data-course="${esc(name)}"
         title="Edit course" aria-label="Edit ${esc(name)}">✎</button>
-      <button type="button" class="nav-item course-item" data-action="filter-course" data-course="${name}"
+      <button type="button" class="nav-item course-item" data-action="filter-course" data-course="${esc(name)}"
         aria-pressed="${state.filters.Course === name}">
         <span class="course-swatch" style="--c:${COURSES[name]}"></span>
-        <span class="nav-label">${name}</span>
+        <span class="nav-label">${esc(name)}</span>
         <span class="muted-sm">${active().filter(t => t.course === name).length}</span>
       </button>
     </div>`).join('');
@@ -913,6 +1091,10 @@ document.addEventListener('click', e => {
   }
 
   switch (el.dataset.action) {
+    case 'canvas-preview':
+    case 'canvas-confirm':
+    case 'canvas-sync':
+      return canvasAction(el.dataset.action);
     case 'view': state.view = el.dataset.view; return render();
     case 'filter-course': {
       const c = el.dataset.course;
@@ -954,7 +1136,7 @@ document.addEventListener('click', e => {
       state.modal = true; state.editingId = id;
       state.form = { name: t.name, course: t.course, type: t.type, date: toISO(t.off), time: t.time,
                      priority: t.priority, workload: t.workload, weight: t.weight == null ? '' : String(t.weight),
-                     status: t.status, reminder: t.reminder, recurring: t.recurring, notes: t.notes,
+                     status: t.status, reminder: t.reminder, recurring: t.recurring, notes: t.notes, canvas: t.canvas,
                      subtasks: t.subtasks.map(s => ({ ...s })) };
       return renderModal();
     }
@@ -1021,6 +1203,20 @@ document.addEventListener('click', e => {
 
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'canvas-auto-sync') return setCanvasAutoSync(t.checked);
+  if (t.dataset.canvasMap) {
+    const id = t.dataset.canvasMap;
+    state.canvas.mappings[id] = /^\d+$/.test(t.value) ? Number(t.value) : t.value;
+    for (const item of state.canvas.preview.courses.find(course => course.id === id).assignments) {
+      delete state.canvas.links[item.uid];
+    }
+    return render();
+  }
+  if (t.dataset.canvasLink) {
+    if (t.value) state.canvas.links[t.dataset.canvasLink] = Number(t.value);
+    else delete state.canvas.links[t.dataset.canvasLink];
+    return;
+  }
   if (t.dataset.filter) { state.filters[t.dataset.filter] = t.value; return render(); }
   if (t.name === 'tlmode') { state.tlMode = t.value; return render(); }
   if (t.dataset.statusSelect) {
@@ -1045,6 +1241,19 @@ document.addEventListener('change', e => {
 });
 
 document.addEventListener('input', e => {
+  if (e.target.id === 'canvas-feed') {
+    state.canvas.feed = e.target.value;
+    if (state.canvas.preview) {
+      state.canvas.preview = null;
+      state.canvas.message = 'Preview the new feed link before importing.';
+      const input = e.target;
+      render();
+      const replacement = document.getElementById(input.id);
+      replacement.focus();
+      replacement.setSelectionRange(input.selectionStart, input.selectionEnd);
+    }
+    return;
+  }
   if (e.target.id === 'quick') { state.quick = e.target.value; renderParseBar(); }
   if (e.target.id === 'search-input') {
     state.filters.search = e.target.value;
@@ -1120,7 +1329,8 @@ document.addEventListener('drop', e => {
 
 async function init() {
   try {
-    await Promise.all([refreshCourses(), refreshTasks(), refreshSettings()]);
+    await Promise.all([refreshCourses(), refreshTasks(), refreshSettings(),
+      api('GET', '/canvas').then(status => { state.canvas.status = status; })]);
   } catch (err) {
     console.error(err);
     document.getElementById('view-root').innerHTML =
@@ -1128,6 +1338,11 @@ async function init() {
     return;
   }
   render();
+  scheduleCanvasRefresh();
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) runCanvasRefresh();
+});
 
 init();

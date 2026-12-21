@@ -13,3 +13,4 @@ class Config:
         "DATABASE_URL", "sqlite:///" + os.path.join(BASE_DIR, "instance", "radar.db")
     )
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+    CANVAS_TIMEZONE = os.environ.get("CANVAS_TIMEZONE", "America/New_York")

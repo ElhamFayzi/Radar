@@ -11,6 +11,7 @@ def create_app(config_class=Config):
     db.init_app(app)
     migrate.init_app(app, db)
 
+    from app.routes.canvas import canvas_bp
     from app.routes.courses import courses_bp
     from app.routes.export import export_bp
     from app.routes.main import main_bp
@@ -18,6 +19,7 @@ def create_app(config_class=Config):
     from app.routes.tasks import tasks_bp
 
     app.register_blueprint(main_bp)
+    app.register_blueprint(canvas_bp)
     app.register_blueprint(courses_bp)
     app.register_blueprint(tasks_bp)
     app.register_blueprint(settings_bp)

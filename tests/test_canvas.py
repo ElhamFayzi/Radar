@@ -1,0 +1,119 @@
+import pytest
+
+from app.canvas_feed import FeedError
+from tests.conftest import make_task
+
+
+FEED_URL = "https://example.instructure.com/feeds/calendars/private.ics"
+
+
+def assignment(id, start, title, course=7, label="CS 101"):
+    return (
+        "BEGIN:VEVENT\r\n"
+        f"UID:event-assignment-{id}\r\n"
+        f"DTSTART{start}\r\n"
+        f"SUMMARY:{title} [{label}]\r\n"
+        "DESCRIPTION:Plain text\\nSecond line\r\n"
+        "URL;VALUE=URI:https://example.instructure.com/calendar?include_contexts=\r\n"
+        f" course_{course}#assignment_{id}\r\n"
+        "X-ALT-DESC;FMTTYPE=text/html:<script>ignored()</script>\r\n"
+        "END:VEVENT\r\n"
+    )
+
+
+def calendar(*entries):
+    return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + "".join(entries) + "END:VCALENDAR\r\n"
+
+
+@pytest.fixture
+def feed(monkeypatch):
+    state = {"content": calendar(
+        assignment(1, ":20261108T045900Z", "Quiz"),
+        assignment(2, ";VALUE=DATE;VALUE=DATE:20261109", "Reading"),
+        "BEGIN:VEVENT\r\nUID:event-calendar-event-42\r\nEND:VEVENT\r\n",
+    )}
+
+    def fetch(url):
+        assert url == FEED_URL
+        if state.get("failed"):
+            raise FeedError("Could not read the calendar from Canvas.")
+        return state["content"]
+
+    monkeypatch.setattr("app.routes.canvas.fetch_feed", fetch)
+    return state
+
+
+def confirm(client, mappings, links=None):
+    preview = client.post("/api/canvas/preview", json={"feed_url": FEED_URL})
+    assert preview.status_code == 200
+    response = client.post("/api/canvas/sync", json={
+        "feed_url": FEED_URL, "snapshot": preview.json["snapshot"],
+        "mappings": mappings, "links": links or {},
+    })
+    assert response.status_code == 200, response.json
+    return response.json
+
+
+def test_canvas_import_refresh_and_failed_fetch(client, feed):
+    preview = client.post("/api/canvas/preview", json={"feed_url": FEED_URL}).json
+    assert client.get("/api/tasks").json == []
+    assert client.get("/api/courses").json == []
+    assert preview["courses"][0]["assignments"][0]["due_date"] == "2026-11-07"
+    assert preview["courses"][0]["assignments"][0]["due_time"] == "23:59"
+    assert confirm(client, {"7": "new"})["added"] == 2
+    response = client.post("/api/canvas/sync", json={})
+    assert response.json["unchanged"] == 2
+    tasks = {task["name"]: task for task in client.get("/api/tasks").json}
+    assert tasks["Reading"]["canvas"]["assumed_time"] is True
+    assert tasks["Quiz"]["canvas"]["description"] == "Plain text\nSecond line"
+    task_url = f"/api/tasks/{tasks['Quiz']['id']}"
+    assert client.patch(task_url, json={"notes": "Local notes", "status": "Done"}).status_code == 200
+
+    feed["content"] = calendar(
+        assignment(1, ":20261110T120000Z", "Revised quiz"),
+        assignment(3, ":20261111T120000Z", "New assignment"),
+        assignment(4, ":20261112T120000Z", "Other course", course=8),
+    )
+    response = client.post("/api/canvas/sync", json={})
+    assert (response.json["added"], response.json["updated"], response.json["unmapped"]) == (1, 1, 1)
+    updated = client.get(task_url).json
+    assert (updated["name"], updated["due_date"], updated["due_time"]) == ("Revised quiz", "2026-11-10", "07:00")
+    assert (updated["notes"], updated["status"]) == ("Local notes", "Done")
+    assert len(client.get("/api/tasks").json) == 3
+    status = client.get("/api/canvas").json
+    assert "feed_url" not in status
+    feed["failed"] = True
+    assert client.post("/api/canvas/sync", json={}).status_code == 400
+    assert client.get("/api/canvas").json == status
+    assert client.get(task_url).json == updated
+
+
+def test_canvas_links_existing_task_and_rejects_stale_preview(client, course, feed):
+    task = make_task(client, course["id"], name="Quiz", due_date="2026-11-07", due_time="23:59",
+                     notes="Keep me").json
+    first = client.post("/api/canvas/preview", json={"feed_url": FEED_URL}).json
+    feed["content"] += "\r\n"
+    feed["content"] = feed["content"].replace("Reading", "Revised reading")
+    response = client.post("/api/canvas/sync", json={
+        "feed_url": FEED_URL, "snapshot": first["snapshot"], "mappings": {"7": course["id"]},
+    })
+    assert response.status_code == 400
+    assert len(client.get("/api/tasks").json) == 1
+    result = confirm(client, {"7": course["id"]}, {"event-assignment-1": task["id"]})
+    assert (result["linked"], result["added"]) == (1, 1)
+    assert client.get(f"/api/tasks/{task['id']}").json["notes"] == "Keep me"
+
+
+def test_automatic_sync_requires_opt_in(client, feed):
+    assert client.patch("/api/canvas", json={"auto_sync": True}).status_code == 400
+    assert confirm(client, {"7": "new"})["auto_sync"] is False
+    feed["content"] = calendar(assignment(3, ":20261111T120000Z", "New assignment"))
+    assert client.post("/api/canvas/sync", json={"automatic": True}).json["paused"] is True
+    assert len(client.get("/api/tasks").json) == 2
+
+    assert client.patch("/api/canvas", json={"auto_sync": True}).json["auto_sync"] is True
+    assert client.post("/api/canvas/sync", json={"automatic": True}).json["added"] == 1
+
+    assert client.patch("/api/canvas", json={"auto_sync": False}).json["auto_sync"] is False
+    feed["failed"] = True
+    assert client.post("/api/canvas/sync", json={"automatic": True}).json["paused"] is True

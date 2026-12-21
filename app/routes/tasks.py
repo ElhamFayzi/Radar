@@ -202,6 +202,8 @@ def create_task():
 def update_task(task_id):
     task = Task.query.get_or_404(task_id)
     data = request.get_json(silent=True) or {}
+    if task.canvas_uid and any(key in data for key in ("course_id", "name", "due_date", "due_time", "recurring")):
+        return jsonify(error="Canvas manages the name, course, deadline, and repeat settings for this task."), 400
     was_recurring = task.recurring
 
     error = _apply_task_payload(task, data)

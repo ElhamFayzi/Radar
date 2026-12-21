@@ -101,6 +101,25 @@ by hand:
 ./scripts/make_shortcut.sh ~/some/other/folder
 ```
 
+## Canvas assignment sync
+
+In Radar, go to **Settings → Canvas**. Paste the private **Calendar Feed** link
+from Canvas, click **Preview import**, map your courses, and confirm. Use
+**Sync now** to refresh saved courses. If the feed includes a new course, preview
+again to map it. Radar keeps tasks whose assignments disappear from the feed,
+along with local notes and progress.
+
+Turn on **Automatically sync Canvas** under **Settings → Canvas** to refresh
+when you open Radar and every 30 minutes while its page stays open. The
+preference is off until you enable it. **Sync now** is always available.
+
+Radar supports HTTPS calendar feeds from school subdomains of
+`instructure.com`. The saved link stays in the local Radar database, so
+treat that database and its backups as private. Timed assignments are shown
+in Eastern time by default. Date-only assignments use 11:59 PM on the
+exported date and are labeled as assumed. Set `CANVAS_TIMEZONE` to another
+IANA timezone if needed.
+
 ## Configuration
 
 All optional, read from environment variables:

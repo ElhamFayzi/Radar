@@ -42,6 +42,7 @@ class ReminderLeadTime(str, enum.Enum):
 
 class Task(db.Model):
     __tablename__ = "tasks"
+    __table_args__ = (db.UniqueConstraint("canvas_host", "canvas_uid", name="uq_task_canvas_identity"),)
 
     id: db.Mapped[int] = db.mapped_column(primary_key=True)
     course_id: db.Mapped[int] = db.mapped_column(db.ForeignKey("courses.id"), nullable=False)
@@ -71,6 +72,11 @@ class Task(db.Model):
         default=lambda: datetime.now(timezone.utc)
     )
     completed_at: db.Mapped[Optional[datetime]] = db.mapped_column(default=None)
+    canvas_host: db.Mapped[Optional[str]]
+    canvas_uid: db.Mapped[Optional[str]]
+    canvas_url: db.Mapped[Optional[str]]
+    canvas_description: db.Mapped[Optional[str]] = db.mapped_column(db.Text)
+    canvas_due_at_utc: db.Mapped[Optional[str]]
 
     course: db.Mapped["Course"] = db.relationship(back_populates="tasks")
     subtasks: db.Mapped[List["Subtask"]] = db.relationship(
@@ -78,7 +84,7 @@ class Task(db.Model):
     )
 
     def to_dict(self) -> dict:
-        return {
+        result = {
             "id": self.id,
             "course": self.course.to_dict(),
             "name": self.name,
@@ -95,6 +101,13 @@ class Task(db.Model):
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
             "subtasks": [subtask.to_dict() for subtask in self.subtasks],
         }
+        if self.canvas_uid is not None:
+            result["canvas"] = {
+                "url": self.canvas_url,
+                "description": self.canvas_description,
+                "assumed_time": self.canvas_due_at_utc is None,
+            }
+        return result
 
     def __repr__(self) -> str:
         return f"<Task {self.name}>"
