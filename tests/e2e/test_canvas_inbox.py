@@ -17,7 +17,7 @@ def test_canvas_inbox_opens_tasks_and_keeps_review_state(page, base_url, flask_a
     page.get_by_role("button", name="What changed? · 3 unread").click()
     inbox = page.get_by_role("region", name="Canvas change inbox")
     moved = inbox.locator(".canvas-inbox-item").filter(has_text="Deadline moved earlier")
-    expect(moved).to_contain_text("2026-11-09 23:59 (assumed) → 2026-11-08 23:59 (assumed)")
+    expect(moved).to_contain_text("2026-11-09 23:59 Assumed time → 2026-11-08 23:59 Assumed time")
     moved.get_by_role("button", name="Open task").click()
     expect(page.get_by_text("Edit task", exact=True)).to_be_visible()
     page.get_by_role("button", name="Cancel", exact=True).click()

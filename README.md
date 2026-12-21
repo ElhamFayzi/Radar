@@ -147,8 +147,10 @@ Radar supports HTTPS calendar feeds from school subdomains of
 `instructure.com`. The saved link stays in the local Radar database, so
 treat that database and its backups as private. Timed assignments are shown
 in Eastern time by default. Date-only assignments use 11:59 PM on the
-exported date and are labeled as assumed. Set `CANVAS_TIMEZONE` to another
-IANA timezone if needed.
+exported date and are labeled as assumed. Open the task to confirm this
+time or enter your own. Radar keeps your time on subsequent syncs while
+Canvas supplies a date only. Set `CANVAS_TIMEZONE` to another IANA timezone
+if needed.
 
 ## Configuration
 

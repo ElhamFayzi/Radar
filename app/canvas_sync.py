@@ -50,14 +50,15 @@ def preview(host, assignments, mappings):
             "id": item.course_id, "label": item.course_label, "mapping": suggested, "assignments": [],
         })
         task = existing.get(item.uid)
+        fields = _source_fields(item, task)
         status = "new" if task is None else (
-            "changed" if any(getattr(task, field) != value for field, value in _source_fields(item).items())
+            "changed" if any(getattr(task, field) != value for field, value in fields.items())
             else "unchanged"
         )
         group["assignments"].append({
             "uid": item.uid, "title": item.title, "url": item.url, "status": status,
-            "due_date": item.due_date.isoformat(), "due_time": item.due_time.strftime("%H:%M"),
-            "assumed_time": item.due_at_utc is None,
+            "due_date": item.due_date.isoformat(), "due_time": fields["due_time"].strftime("%H:%M"),
+            "assumed_time": item.due_at_utc is None and not fields["canvas_time_confirmed"],
             "matches": manual.get((item.title, item.due_date, item.due_time), []) if task is None else [],
             "suggestion": {field: value.value for field, value in suggest_classification(item.title).items()}
             if task is None else None,
@@ -77,16 +78,25 @@ def new_assignment_preview(host, assignments, mappings):
     return result
 
 
-def _source_fields(item):
+def _source_fields(item, task):
+    confirmed = bool(
+        task and task.canvas_time_confirmed
+        and task.canvas_due_at_utc is None and item.due_at_utc is None
+    )
     return {
-        "name": item.title, "due_date": item.due_date, "due_time": item.due_time,
+        "name": item.title, "due_date": item.due_date,
+        "due_time": task.due_time if confirmed else item.due_time,
+        "canvas_time_confirmed": confirmed,
         "canvas_due_at_utc": item.due_at_utc, "canvas_description": item.description,
         "canvas_url": item.url,
     }
 
 
-def _deadline(day, time, utc):
-    return {"date": day.isoformat(), "time": time.isoformat(), "utc": utc}
+def _deadline(day, time, utc, confirmed):
+    return {
+        "date": day.isoformat(), "time": time.isoformat(), "utc": utc,
+        "assumed_time": utc is None and not confirmed,
+    }
 
 
 def _earlier_deadline(previous, current):
@@ -184,8 +194,8 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None, cl
             if selected.get(item.course_id) != "skip":
                 totals["unmapped"] += 1
             continue
-        fields = _source_fields(item)
-        deadline = _deadline(item.due_date, item.due_time, item.due_at_utc)
+        fields = _source_fields(item, task)
+        deadline = _deadline(item.due_date, fields["due_time"], item.due_at_utc, fields["canvas_time_confirmed"])
         if task is None:
             defaults = suggest_classification(item.title)
             try:
@@ -205,7 +215,9 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None, cl
                 getattr(task, field) != value for field, value in fields.items()
             )
             totals["updated" if changed else "unchanged"] += 1
-            previous_deadline = _deadline(task.due_date, task.due_time, task.canvas_due_at_utc)
+            previous_deadline = _deadline(
+                task.due_date, task.due_time, task.canvas_due_at_utc, task.canvas_time_confirmed,
+            )
             if previous_deadline != deadline:
                 change = {
                     "kind": "deadline", "title": item.title, "course": course.name,

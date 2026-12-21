@@ -6,9 +6,19 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Flask / instance data
+# Flask / SQLite instance data and sidecar files
 instance/*.db
+instance/*.db-wal
+instance/*.db-shm
+instance/*.db-journal
+instance/*.sqlite
+instance/*.sqlite-wal
+instance/*.sqlite-shm
+instance/*.sqlite-journal
 instance/*.sqlite3
+instance/*.sqlite3-wal
+instance/*.sqlite3-shm
+instance/*.sqlite3-journal
 
 # Environment
 .env

@@ -19,7 +19,7 @@ def test_import_and_refresh_from_settings(page, base_url, flask_app, monkeypatch
         expect(connection_status).to_have_text("Disconnected")
         page.get_by_label("Canvas calendar feed link").fill(FEED_URL)
         page.get_by_role("button", name="Preview import").click()
-        expect(page.get_by_text("23:59 (assumed)")).to_be_visible()
+        expect(page.locator(".due-assumed")).to_be_visible()
         classification = page.locator('[data-canvas-assignment="event-assignment-1"]')
         expect(classification.get_by_label("Type")).to_have_value("Reading")
         expect(classification.get_by_label("Workload")).to_have_value("Light")
@@ -54,7 +54,9 @@ def test_import_and_refresh_from_settings(page, base_url, flask_app, monkeypatch
         assert next(task for task in tasks if task["name"] == "Quiz")["workload"] == "Heavy"
         page.get_by_role("button", name="Sync history").click()
         page.get_by_text("Manual sync · 1 added, 1 updated", exact=False).click()
-        expect(page.get_by_text("Deadline moved from", exact=False)).to_contain_text("2026-11-09 23:59")
+        change = page.get_by_text("Deadline moved from", exact=False)
+        expect(change).to_contain_text("2026-11-09 23:59")
+        expect(change.locator(".due-assumed")).to_have_count(1)
 
         page.once("dialog", lambda dialog: dialog.dismiss())
         page.get_by_role("button", name="Disconnect Canvas").click()

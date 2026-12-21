@@ -92,6 +92,48 @@ def test_canvas_import_refresh_and_failed_fetch(client, feed):
     assert client.get(task_url).json == updated
 
 
+def test_confirmed_canvas_time_survives_date_only_sync_and_yields_to_exact_time(client, feed):
+    confirm(client, {"7": "new"})
+    tasks = {task["name"]: task for task in client.get("/api/tasks").json}
+    reading = f"/api/tasks/{tasks['Reading']['id']}"
+    quiz = f"/api/tasks/{tasks['Quiz']['id']}"
+    assert client.patch(quiz, json={"due_time": "18:30"}).status_code == 400
+    assert client.patch(reading, json={"due_time": "30:15"}).status_code == 400
+    assert client.patch(reading, json={"due_date": "2026-11-11", "due_time": "18:30"}).status_code == 400
+
+    confirmed = client.patch(reading, json={"due_time": "23:59"}).json
+    assert confirmed["canvas"]["date_only"] is True
+    assert confirmed["canvas"]["assumed_time"] is False
+    changed = client.patch(reading, json={"due_time": "18:30"}).json
+    assert changed["due_time"] == "18:30"
+    assert client.post("/api/canvas/sync", json={}).json["unchanged"] == 2
+    preview = client.post("/api/canvas/preview", json={}).json["courses"][0]["assignments"]
+    preview_reading = next(item for item in preview if item["title"] == "Reading")
+    assert (preview_reading["due_time"], preview_reading["assumed_time"], preview_reading["status"]) == (
+        "18:30", False, "unchanged",
+    )
+
+    feed["content"] = calendar(assignment(2, ";VALUE=DATE:20261110", "Reading"))
+    assert client.post("/api/canvas/sync", json={}).json["updated"] == 1
+    shifted = client.get(reading).json
+    assert (shifted["due_date"], shifted["due_time"], shifted["canvas"]["assumed_time"]) == (
+        "2026-11-10", "18:30", False,
+    )
+    deadline = client.get("/api/canvas/history").json[0]["changes"][0]["deadline"]
+    assert deadline["assumed_time"] is False
+
+    feed["content"] = calendar(assignment(2, ":20261110T200000Z", "Reading"))
+    assert client.post("/api/canvas/sync", json={}).json["updated"] == 1
+    exact = client.get(reading).json
+    assert (exact["due_time"], exact["canvas"]["date_only"], exact["canvas"]["assumed_time"]) == (
+        "15:00", False, False,
+    )
+    feed["content"] = calendar(assignment(2, ";VALUE=DATE:20261110", "Reading"))
+    assert client.post("/api/canvas/sync", json={}).json["updated"] == 1
+    fallback = client.get(reading).json
+    assert (fallback["due_time"], fallback["canvas"]["assumed_time"]) == ("23:59", True)
+
+
 def test_canvas_links_existing_task_and_rejects_stale_preview(client, course, feed):
     task = make_task(client, course["id"], name="Quiz", due_date="2026-11-07", due_time="23:59",
                      notes="Keep me").json

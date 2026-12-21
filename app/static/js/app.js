@@ -198,6 +198,16 @@ function filtered() {
 
 const esc = str => String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+function assumedTimeTag(assumed, taskId) {
+  if (!assumed) return '';
+  const title = 'Canvas provided a date only. Radar uses 11:59 PM.';
+  return taskId
+    ? ` <button type="button" class="due-assumed due-assumed-action" data-action="review-due-time"
+        data-id="${taskId}" title="${title} Click to review.">Assumed time</button>`
+    : ` <span class="due-assumed" title="${title}">Assumed time</span>`;
+}
+const taskTimeTag = (task, clickable = true) => assumedTimeTag(task.canvas?.assumed_time, clickable ? task.id : null);
+
 const courseTag = t => `<span class="tag-course" style="--c:${t.color}">${esc(t.course)}</span>`;
 const bandTag   = (t, sm) => `<span class="band${sm ? ' sm' : ''}" style="--c:${BAND_COLOR[t.band]}">${BAND_ICON[t.band]} ${t.band}</span>`;
 const statusSelect = t => {
@@ -307,7 +317,7 @@ function viewDashboard() {
             <div class="urgent-name">${esc(t.name)}</div>
             <div class="muted-sm">${esc(t.course)} · ${t.type} · ${t.weight ? t.weight + '%' : '—'}</div>
           </div>
-          <div style="text-align:right">${dueRel(t)}<div class="muted-sm">${t.dueLabel}</div></div>
+          <div style="text-align:right">${dueRel(t)}<div class="muted-sm">${t.dueLabel}${taskTimeTag(t)}</div></div>
           ${bandTag(t)}
         </div>`).join('')}</div>
       </section>
@@ -372,7 +382,7 @@ function viewTable() {
           ${t.subtasks.length ? ` <span class="sub-count">${t.subtasks.filter(s => s.done).length}/${t.subtasks.length}</span>` : ''}</td>
         <td>${courseTag(t)}</td>
         <td class="muted-sm">${t.type}</td>
-        <td>${t.dueLabel} <span class="muted-sm">${t.dueTime}</span>${dueRel(t)}</td>
+        <td>${t.dueLabel} <span class="muted-sm">${t.dueTime}</span>${taskTimeTag(t)}${dueRel(t)}</td>
         <td>${prioTag(t)}</td>
         <td>${loadTag(t)}</td>
         <td class="muted-sm">${t.weight ? t.weight + '%' : '—'}</td>
@@ -380,7 +390,7 @@ function viewTable() {
         <td>${statusSelect(t)}</td>
         <td class="row-actions">
           <button class="btn btn-icon" data-action="toggle-done" data-id="${t.id}" title="Mark done">✓</button>
-          <button class="btn btn-icon" data-action="edit" data-id="${t.id}" title="Edit">✎</button>
+          <button class="btn btn-icon" data-action="edit" data-id="${t.id}" title="Edit" aria-label="Edit">✎</button>
           <button class="btn btn-icon" data-action="delete" data-id="${t.id}" title="Delete">🗑</button>
         </td></tr>`).join('')}</tbody>
     </table></div>
@@ -411,7 +421,10 @@ function viewKanban() {
           <span class="band-dot" style="--c:${BAND_COLOR[t.band]}" title="${t.band}"></span>
         </div>
         <div class="kcard-name">${esc(t.name)}</div>
-        ${dueRel(Object.assign({}, t, { rel: `${t.dueLabel} · ${t.rel}` }))}
+        <div>
+          ${dueRel(Object.assign({}, t, { rel: `${t.dueLabel} · ${t.rel}` }))}
+          ${taskTimeTag(t)}
+        </div>
         <div class="kcard-foot">${prioTag(t)}${loadTag(t)}${bandTag(t, true)}</div>
       </article>`).join('')}</div>
     </section>`;
@@ -480,9 +493,9 @@ function planDaysHtml(first, count) {
           <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''}</span>
           <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
         </button>`).join('')}
-        ${deadlines.map(task => `<button type="button" class="plan-deadline" data-action="edit"
+        ${deadlines.map(task => `<button type="button" class="plan-deadline" data-action="${task.canvas?.assumed_time ? 'review-due-time' : 'edit'}"
           data-id="${task.id}" style="--c:${task.color}">
-          Due ${task.dueTime} · ${esc(task.name)}
+          Due ${task.dueTime}${taskTimeTag(task, false)} · ${esc(task.name)}
         </button>`).join('')}
       </div>
     </section>`;
@@ -509,7 +522,7 @@ function viewWeeklyPlan() {
         <h5>Unplanned <span class="muted-sm">${unplanned.length}</span></h5>
         ${unplanned.length ? `<p class="muted-sm">Drag a task onto a day to plan it.</p>
           <ul>${unplanned.map(task => `<li draggable="true" data-plan-drag="${task.id}">
-          <span>${esc(task.name)} <span class="muted-sm">· ${esc(task.dueLabel)}</span></span>
+          <span>${esc(task.name)} <span class="muted-sm">· ${esc(task.dueLabel)}</span>${taskTimeTag(task)}</span>
           <button type="button" class="btn btn-ghost" data-action="plan-task" data-id="${task.id}"
             aria-label="Plan work for ${esc(task.name)}">Plan work</button>
         </li>`).join('')}</ul>` : '<p class="muted-sm">No unplanned tasks.</p>'}
@@ -569,7 +582,7 @@ function viewTimeline() {
       <div class="tl-heat" style="--c:${heat}" title="${h ? h + ' hrs est.' : 'clear'}"></div>
       <div class="tl-body">${list.map(t => `<div class="tl-block" style="--c:${t.overdue ? OVERDUE : t.color}" title="${esc(t.name)}">
         <div class="tl-block-name">${esc(t.name)}</div>
-        <div class="tl-block-meta"><span>${t.dueTime}</span><span>·</span><span class="course">${esc(t.course)}</span></div>
+        <div class="tl-block-meta"><span>${t.dueTime}${taskTimeTag(t)}</span><span>·</span><span class="course">${esc(t.course)}</span></div>
         ${(t.band === 'Critical' || t.band === 'Urgent' || t.overdue) ? bandTag(t, true) : ''}
       </div>`).join('')}</div>
       <div class="tl-foot${h >= 7 ? ' heavy' : ''}">${h ? h + ' hrs est.' : 'clear'}</div>
@@ -634,7 +647,7 @@ function courseLanes() {
           const flag = t.overdue || t.band === 'Critical';
           return `<div class="lane-block${flag ? ' flag' : ''}"
             style="left:${left}px;width:${width}px;top:${6 + row * 30}px;--c:${t.color};--f:${t.overdue ? OVERDUE : 'rgba(224,144,79,.7)'}"
-            title="${esc(t.name)} — due ${t.dueLabel} ${t.dueTime} · ${t.band}">
+            title="${esc(t.name)} — due ${t.dueLabel} ${t.dueTime}${t.canvas?.assumed_time ? ' (assumed time)' : ''} · ${t.band}">
             <span class="lane-bar" style="--c:${t.overdue ? OVERDUE : t.color}"></span>
             <span class="lane-block-name">${esc(t.name)}</span>
           </div>`;
@@ -663,15 +676,15 @@ function viewArchive() {
     ${done.map(t => `<div class="archive-row">
       <span style="color:#8fd6b4">✓</span>${courseTag(t)}
       <span class="archive-name">${esc(t.name)}</span>
-      <span class="muted-sm">${t.dueLabel}</span>
+      <span class="muted-sm">${t.dueLabel}${taskTimeTag(t)}</span>
       <button class="btn btn-ghost" data-action="restore" data-id="${t.id}">Restore</button>
     </div>`).join('')}
   </div>`;
 }
 
-function canvasDeadlineLabel(deadline) {
+function canvasDeadlineHtml(deadline) {
   const time = deadline.time.replace(/:00$/, '');
-  return `${deadline.date} ${time}${deadline.utc === null ? ' (assumed)' : ''}`;
+  return `${esc(deadline.date)} ${esc(time)}${assumedTimeTag(deadline.assumed_time ?? (deadline.utc === null))}`;
 }
 
 function canvasInboxHtml() {
@@ -693,8 +706,8 @@ function canvasInboxHtml() {
           <div class="muted-sm">${item.kind === 'unmapped'
             ? `Course needs mapping · ${item.assignment_count} ${item.assignment_count === 1 ? 'assignment' : 'assignments'}`
             : item.kind === 'deadline'
-              ? `Deadline moved earlier · ${esc(canvasDeadlineLabel(item.previous_deadline))} → ${esc(canvasDeadlineLabel(item.deadline))}`
-              : `New assignment · Due ${esc(canvasDeadlineLabel(item.deadline))}`}</div>
+              ? `Deadline moved earlier · ${canvasDeadlineHtml(item.previous_deadline)} → ${canvasDeadlineHtml(item.deadline)}`
+              : `New assignment · Due ${canvasDeadlineHtml(item.deadline)}`}</div>
         </div>
         <div class="choice-row">
           ${item.kind === 'unmapped' ? '<button type="button" class="btn btn-secondary" data-action="canvas-inbox-map">Map course</button>'
@@ -730,8 +743,8 @@ function canvasHistoryHtml() {
           <p class="muted-sm">${run.totals.unchanged} unchanged, ${run.totals.skipped} skipped.${run.totals.unmapped ? ' Preview the import to map courses.' : ''}</p>
           ${run.changes.length ? `<ul>${run.changes.map(change => `<li>
             <strong>${esc(change.title)}</strong> <span class="muted-sm">(${esc(change.course)})</span>
-            · ${change.kind === 'added' ? 'Added, due' : `Deadline moved from ${esc(canvasDeadlineLabel(change.previous_deadline))} to`}
-            ${esc(canvasDeadlineLabel(change.deadline))}
+            · ${change.kind === 'added' ? 'Added, due' : `Deadline moved from ${canvasDeadlineHtml(change.previous_deadline)} to`}
+            ${canvasDeadlineHtml(change.deadline)}
           </li>`).join('')}</ul>` : ''}`}
       </details>`).join('')}
     </div>
@@ -869,7 +882,7 @@ function canvasSettingsHtml() {
               const matches = preview.sync ? [] : item.matches.filter(match => match.course_id === mappings[course.id]);
               return `<li>
                 <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>
-                <span class="muted-sm"> · ${esc(item.due_date)} ${esc(item.due_time)}${item.assumed_time ? ' (assumed)' : ''}
+                <span class="muted-sm"> · ${esc(item.due_date)} ${esc(item.due_time)}${assumedTimeTag(item.assumed_time)}
                   · ${esc(item.status)}</span>
                 ${matches.length ? `<label>Existing task
                   <select class="input" data-canvas-link="${esc(item.uid)}" ${disabled}>
@@ -1088,7 +1101,7 @@ function taskDialogHtml() {
       <div class="dialog-scroll">
         ${f.canvas ? `<div class="field">
           <a href="${esc(f.canvas.url)}" target="_blank" rel="noopener noreferrer">Open in Canvas</a>
-          <p class="muted-sm">Canvas manages the title, course, and deadline.${f.canvas.assumed_time ? ' Due time assumed to be 11:59 PM.' : ''}</p>
+          <p class="muted-sm">Canvas manages the title, course, and due ${f.canvas.date_only ? 'date' : 'date and time'}.</p>
           ${f.canvas.description ? `<details><summary>Canvas instructions</summary>
             <div style="white-space:pre-wrap">${esc(f.canvas.description)}</div></details>` : ''}
         </div>` : ''}
@@ -1099,7 +1112,16 @@ function taskDialogHtml() {
           <div class="field"><label>Course</label>${f.canvas ? `<span>${esc(f.course)}</span>` : sel('course', Object.keys(COURSES), f.course)}</div>
           <div class="field"><label>Type</label>${sel('type', TYPES, f.type)}</div>
           <div class="field"><label>Due date</label><input class="input" type="date" data-form="date" value="${f.date}" ${f.canvas ? 'readonly' : ''}></div>
-          <div class="field"><label>Due time</label><input class="input" type="time" data-form="time" value="${f.time}" ${f.canvas ? 'readonly' : ''}></div>
+          <div class="field"><label for="task-due-time">Due time</label><input id="task-due-time" class="input" type="time"
+            data-form="time" value="${f.time}" ${f.canvas && !f.canvas.date_only ? 'readonly' : ''} ${f.canvas?.assumed_time ? 'aria-describedby="due-time-assumption"' : ''}>
+            ${f.canvas?.assumed_time ? `<small id="due-time-assumption" class="muted-sm">
+              ${taskTimeTag(f, false)} Canvas provided a date only. Edit the time or confirm it, then save.
+            </small>
+            <label class="confirm-due-time">
+              <input type="checkbox" data-form="confirmDueTime" ${f.confirmDueTime ? 'checked' : ''}>
+              Confirm this due time
+            </label>` : f.canvas?.date_only ? '<small class="muted-sm">Due time set by you.</small>' : ''}
+          </div>
         </div>
         <hr class="hr">
         <div class="group-kicker">Work plan</div>
@@ -1253,6 +1275,9 @@ async function saveTask() {
     if (state.editingId) {
       if (f.canvas) {
         for (const field of ['course_id', 'name', 'due_date', 'due_time', 'recurring']) delete payload[field];
+        if (f.canvas.date_only && (f.confirmDueTime || f.time !== f.originalDueTime)) {
+          payload.due_time = f.time;
+        }
       }
       await api('PATCH', `/tasks/${state.editingId}`, payload);
       /* Subtasks have no bulk-update endpoint: toggle/rename existing ones
@@ -1520,18 +1545,22 @@ document.addEventListener('click', e => {
         render();
       });
     case 'plan-task':
+    case 'review-due-time':
     case 'edit': {
       const t = state.tasks.find(x => x.id === id);
+      if (!t) return;
       const planning = el.dataset.action === 'plan-task';
       state.modal = true; state.editingId = id;
       state.form = { name: t.name, course: t.course, type: t.type, date: toISO(t.off), time: t.time,
                      priority: t.priority, workload: t.workload, weight: t.weight == null ? '' : String(t.weight),
                      status: t.status, reminder: t.reminder, recurring: t.recurring, notes: t.notes, canvas: t.canvas,
+                     originalDueTime: t.time, confirmDueTime: false,
                      workDate: t.workDate || (planning ? toISO(state.view === 'timeline' ? Math.floor(state.planPosition) : 0) : ''),
                      workMinutes: t.workMinutes ?? (planning ? WORKLOAD_HOURS[t.workload] * 60 : ''),
                      subtasks: t.subtasks.map(s => ({ ...s })) };
       renderModal();
       if (planning) document.getElementById('work-date').focus();
+      if (el.dataset.action === 'review-due-time') document.getElementById('task-due-time').focus();
       return;
     }
     case 'add-task':
@@ -1638,6 +1667,7 @@ document.addEventListener('change', e => {
   }
   if (t.dataset.form) {
     state.form[t.dataset.form] = t.type === 'checkbox' ? t.checked : t.value;
+    if (t.dataset.form === 'time' && state.form.canvas?.date_only) return;
     if (['date', 'time', 'priority', 'workload'].includes(t.dataset.form)) renderModal();
   }
   if (t.dataset.courseForm) { state.courseForm[t.dataset.courseForm] = t.value; }

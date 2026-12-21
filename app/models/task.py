@@ -77,6 +77,9 @@ class Task(db.Model):
     canvas_url: db.Mapped[Optional[str]]
     canvas_description: db.Mapped[Optional[str]] = db.mapped_column(db.Text)
     canvas_due_at_utc: db.Mapped[Optional[str]]
+    canvas_time_confirmed: db.Mapped[bool] = db.mapped_column(
+        nullable=False, default=False, server_default=db.false()
+    )
     work_date: db.Mapped[Optional[date]]
     work_minutes: db.Mapped[Optional[int]]
 
@@ -106,10 +109,12 @@ class Task(db.Model):
             "subtasks": [subtask.to_dict() for subtask in self.subtasks],
         }
         if self.canvas_uid is not None:
+            date_only = self.canvas_due_at_utc is None
             result["canvas"] = {
                 "url": self.canvas_url,
                 "description": self.canvas_description,
-                "assumed_time": self.canvas_due_at_utc is None,
+                "date_only": date_only,
+                "assumed_time": date_only and not self.canvas_time_confirmed,
             }
         return result
 
