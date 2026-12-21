@@ -195,6 +195,43 @@ body { margin: 0; overflow: hidden; }
 
 /* ── timeline: day columns ───────────────────────────────── */
 .tl-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.plan-view { container-type: inline-size; }
+.plan-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+.plan-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, 210px); gap: 14px; align-items: start; }
+.plan-days {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 152px;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-anchor: none;
+  overscroll-behavior-inline: contain;
+  padding-bottom: 8px;
+}
+.plan-day { min-height: 195px; }
+[data-plan-drag] { cursor: grab; }
+[data-plan-drag].plan-dragging { opacity: .45; cursor: grabbing; }
+.plan-day .tl-col-head { border-bottom: 1px solid color-mix(in srgb, var(--color-text) 9%, transparent); }
+.plan-day-body { display: grid; gap: 6px; padding: 6px; }
+.plan-work-card, .plan-deadline {
+  border: 0; border-inline-start: 2px solid var(--c); border-radius: var(--radius-sm);
+  color: var(--color-text); text-align: left; cursor: pointer; overflow-wrap: anywhere;
+}
+.plan-work-card {
+  display: grid; justify-items: start; gap: 6px; padding: 7px;
+  background: color-mix(in srgb, var(--c) 14%, var(--color-bg)); font-size: 12px;
+}
+.plan-duration { border-radius: 999px; padding: 1px 6px; background: var(--color-bg); font-size: 11px; }
+.todays-plan ul { list-style: none; margin: 0 0 10px; padding: 0; }
+.todays-plan .view-link { gap: 8px; text-align: left; overflow-wrap: anywhere; }
+.todays-plan .plan-duration { white-space: nowrap; }
+.plan-deadline { background: transparent; padding: 3px 5px; font-size: 11px; }
+.plan-unplanned { max-height: 520px; overflow: auto; }
+.plan-unplanned ul { list-style: none; margin: 0; padding: 0; }
+.plan-unplanned li { padding: 6px 0; border-bottom: 1px solid color-mix(in srgb, var(--color-text) 9%, transparent); overflow-wrap: anywhere; }
+@container (max-width: 950px) {
+  .plan-layout { grid-template-columns: minmax(0, 1fr); }
+}
 .tl-scroll { overflow-x: auto; padding-bottom: 8px; }
 .tl-track { display: flex; gap: 6px; }
 .tl-track.week { min-width: 100%; }
@@ -205,6 +242,11 @@ body { margin: 0; overflow: hidden; }
 .tl-col.today { background: color-mix(in srgb, var(--color-accent) 6%, transparent);
   border-color: color-mix(in srgb, var(--color-accent) 35%, transparent); }
 .tl-col.weekend { background: color-mix(in srgb, var(--color-text) 1.5%, transparent); }
+.plan-day.plan-drop-target, .plan-unplanned.plan-drop-target {
+  border-color: var(--color-accent-400);
+  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-bg));
+  box-shadow: inset 0 0 0 1px var(--color-accent);
+}
 .tl-col-head { padding: 8px 9px 6px; }
 .tl-dow { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase;
   color: color-mix(in srgb, var(--color-text) 45%, transparent); }

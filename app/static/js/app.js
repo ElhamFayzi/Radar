@@ -32,6 +32,8 @@ const WORKLOAD_DAYS  = { Light: 1,   Moderate: 2,   Heavy: 3 };
 const state = {
   view: 'dashboard',
   tlMode: 'week',
+  timelineView: 'deadlines',
+  planPosition: 0,
   tasks: [],
   filters: { Course: 'All', Type: 'All', Priority: 'All', Status: 'All', Urgency: 'All', search: '', dueSoon: false },
   sortKey: 'due', sortDir: 1,
@@ -40,6 +42,7 @@ const state = {
   courseModal: false, courseForm: null,
   deleteCourseModal: false, deleteCourseForm: null,
   dragId: null, dragOver: null,
+  planDrag: null, planDropPending: false,
   settings: { default_reminder: '2 days before' },
   canvas: {
     status: null, preview: null, feed: '', mappings: {}, links: {}, classifications: {}, busy: false, message: '',
@@ -80,6 +83,8 @@ function fromApi(t) {
     type: t.type,
     off: toOffset(t.due_date),
     time: t.due_time,
+    workDate: t.work_date,
+    workMinutes: t.work_minutes,
     priority: t.priority,
     workload: t.workload,
     weight: t.weight,
@@ -235,6 +240,20 @@ function filterBar(trailing) {
 
 /* ── views ───────────────────────────────────────────────── */
 
+function todaysPlanHtml() {
+  const tasks = state.tasks.filter(task => task.workDate === toISO(0));
+  const minutes = tasks.reduce((total, task) => total + task.workMinutes, 0);
+  return `<section class="card elev-sm panel todays-plan" aria-label="Today’s plan">
+    <h5>Today’s plan</h5>
+    ${tasks.length ? `<p class="muted-sm">${plannedDuration(minutes)} planned</p>
+      <ul>${tasks.map(task => `<li><button type="button" class="view-link" data-action="plan-task" data-id="${task.id}">
+        <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''} <span class="muted-sm">· ${esc(task.course)}</span></span>
+        <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
+      </button></li>`).join('')}</ul>` : '<p class="muted-sm">No work scheduled for today.</p>'}
+    <button type="button" class="btn btn-secondary" data-action="open-weekly-plan">Open weekly plan</button>
+  </section>`;
+}
+
 function viewDashboard() {
   const week = active().filter(t => t.off >= 0 && t.off <= 6);
   const hrs  = Math.round(week.reduce((a, t) => a + t.hoursEst, 0) * 10) / 10;
@@ -294,6 +313,7 @@ function viewDashboard() {
       </section>
 
       <div style="display:flex;flex-direction:column;gap:var(--space-6)">
+        ${todaysPlanHtml()}
         <section class="card elev-sm panel">
           <h5>This week's load</h5>
           <div class="week-bars">${bars}</div>
@@ -409,8 +429,128 @@ function viewKanban() {
 
 /* Timeline — day columns (rolling 7 / full 4 weeks) plus course lanes. */
 const LANE_SPAN = 28, LANE_DAY_W = 58;
+const PLAN_BUFFER_DAYS = 28;
+
+function timelineSwitch() {
+  return `<div class="tl-head"><div class="seg" aria-label="Timeline view">
+    ${[['deadlines', 'Deadlines'], ['plan', 'Plan']].map(([mode, label]) => `<label class="seg-opt">
+      <input type="radio" name="timeline-view" value="${mode}"${state.timelineView === mode ? ' checked' : ''}>${label}
+    </label>`).join('')}
+  </div></div>`;
+}
+
+function plannedDuration(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return [hours ? `${hours}h` : '', remainder || !hours ? `${remainder}m` : ''].filter(Boolean).join(' ');
+}
+
+function planDateLabel(off) {
+  return dateFor(off).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function planDaysHtml(first, count) {
+  const workByDate = new Map();
+  const deadlinesByDay = new Map();
+  for (const task of all()) {
+    if (task.workDate) {
+      if (!workByDate.has(task.workDate)) workByDate.set(task.workDate, []);
+      workByDate.get(task.workDate).push(task);
+    }
+    if (task.status !== 'Done') {
+      if (!deadlinesByDay.has(task.off)) deadlinesByDay.set(task.off, []);
+      deadlinesByDay.get(task.off).push(task);
+    }
+  }
+  return Array.from({ length: count }, (_, index) => {
+    const off = first + index;
+    const iso = toISO(off);
+    const work = workByDate.get(iso) || [];
+    const deadlines = deadlinesByDay.get(off) || [];
+    const minutes = work.reduce((total, task) => total + task.workMinutes, 0);
+    return `<section class="tl-col plan-day${off === 0 ? ' today' : ''}" data-plan-day="${off}" data-plan-date="${iso}" aria-label="${esc(fmt(off))}">
+      <div class="tl-col-head">
+        <div class="tl-dow">${off === 0 ? 'Today' : DOW[dateFor(off).getDay()]}</div>
+        <div class="tl-date">${esc(planDateLabel(off))}</div>
+        <div class="muted-sm">${plannedDuration(minutes)} planned</div>
+      </div>
+      <div class="plan-day-body">
+        ${work.map(task => `<button type="button" class="plan-work-card" draggable="true" data-plan-drag="${task.id}" data-action="plan-task"
+          data-id="${task.id}" style="--c:${task.color}">
+          <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''}</span>
+          <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
+        </button>`).join('')}
+        ${deadlines.map(task => `<button type="button" class="plan-deadline" data-action="edit"
+          data-id="${task.id}" style="--c:${task.color}">
+          Due ${task.dueTime} · ${esc(task.name)}
+        </button>`).join('')}
+      </div>
+    </section>`;
+  }).join('');
+}
+
+function viewWeeklyPlan() {
+  const tasks = all();
+  const first = Math.floor(state.planPosition) - PLAN_BUFFER_DAYS;
+  const unplanned = tasks.filter(task => task.status !== 'Done' && !task.workDate).sort((a, b) => b.score - a.score);
+  return `<div class="view-pad plan-view">
+    ${timelineSwitch()}
+    <div class="plan-toolbar">
+      <button type="button" class="btn btn-secondary" data-action="plan-week" data-offset="-1" aria-label="Previous week">‹</button>
+      <strong id="plan-visible-dates"></strong>
+      <button type="button" class="btn btn-secondary" data-action="plan-week" data-offset="1" aria-label="Next week">›</button>
+      <button type="button" class="btn btn-ghost" data-action="plan-current">Today</button>
+    </div>
+    <div class="plan-layout">
+      <div class="plan-days" role="region" aria-label="Scrollable planning days" tabindex="0">
+        ${planDaysHtml(first, PLAN_BUFFER_DAYS * 2 + 1)}
+      </div>
+      <aside class="card panel plan-unplanned" data-plan-unplanned aria-label="Unplanned">
+        <h5>Unplanned <span class="muted-sm">${unplanned.length}</span></h5>
+        ${unplanned.length ? `<p class="muted-sm">Drag a task onto a day to plan it.</p>
+          <ul>${unplanned.map(task => `<li draggable="true" data-plan-drag="${task.id}">
+          <span>${esc(task.name)} <span class="muted-sm">· ${esc(task.dueLabel)}</span></span>
+          <button type="button" class="btn btn-ghost" data-action="plan-task" data-id="${task.id}"
+            aria-label="Plan work for ${esc(task.name)}">Plan work</button>
+        </li>`).join('')}</ul>` : '<p class="muted-sm">No unplanned tasks.</p>'}
+        <p class="muted-sm">Drop a scheduled block here to clear its plan.</p>
+      </aside>
+    </div>
+  </div>`;
+}
+
+function mountPlanScroller() {
+  const scroller = document.querySelector('.plan-days');
+  if (!scroller) return;
+  const dayWidth = scroller.children[1].offsetLeft - scroller.firstElementChild.offsetLeft;
+  const firstOffset = () => Number(scroller.firstElementChild.dataset.planDay);
+  const lastOffset = () => Number(scroller.lastElementChild.dataset.planDay);
+  const dateRange = document.getElementById('plan-visible-dates');
+  const updatePosition = () => {
+    state.planPosition = firstOffset() + scroller.scrollLeft / dayWidth;
+    const first = Math.floor(state.planPosition);
+    const last = Math.min(lastOffset(), Math.ceil(state.planPosition + scroller.clientWidth / dayWidth) - 1);
+    dateRange.textContent = first === last
+      ? planDateLabel(first)
+      : `${planDateLabel(first)} – ${planDateLabel(last)}`;
+  };
+
+  scroller.scrollLeft = (state.planPosition - firstOffset()) * dayWidth;
+  updatePosition();
+  scroller.addEventListener('scroll', () => {
+    if (scroller.scrollLeft < dayWidth * 2) {
+      const left = scroller.scrollLeft;
+      scroller.insertAdjacentHTML('afterbegin', planDaysHtml(firstOffset() - PLAN_BUFFER_DAYS, PLAN_BUFFER_DAYS));
+      scroller.scrollLeft = left + dayWidth * PLAN_BUFFER_DAYS;
+    } else if (scroller.scrollWidth - scroller.clientWidth - scroller.scrollLeft < dayWidth * 2) {
+      scroller.insertAdjacentHTML('beforeend', planDaysHtml(lastOffset() + 1, PLAN_BUFFER_DAYS));
+    }
+    updatePosition();
+  }, { passive: true });
+}
 
 function viewTimeline() {
+  if (state.timelineView === 'plan') return viewWeeklyPlan();
   const span = state.tlMode === 'week' ? 7 : LANE_SPAN;
   const act = filtered();
 
@@ -437,6 +577,7 @@ function viewTimeline() {
   }).join('');
 
   return `<div class="view-pad">
+    ${timelineSwitch()}
     <div class="tl-head">
       <div class="seg">
         ${[['week', 'Rolling 7 days'], ['full', 'Full timeline']].map(([m, label]) => `<label class="seg-opt">
@@ -756,7 +897,8 @@ function scheduleCanvasRefresh(delay = Math.max(0, canvasRefreshDue - Date.now()
 
 function canvasRefreshWouldInterrupt() {
   return state.modal || state.courseModal || state.deleteCourseModal
-    || state.dragId != null || document.activeElement?.matches('input, select, textarea, [contenteditable="true"]');
+    || state.dragId != null || state.planDrag != null || state.planDropPending
+    || document.activeElement?.matches('input, select, textarea, [contenteditable="true"]');
 }
 
 function renderAfterCanvasRefresh() {
@@ -918,7 +1060,7 @@ function viewSettings() {
 
 function blankForm() {
   return { name: '', course: Object.keys(COURSES)[0] || '', type: 'Homework', date: toISO(2), time: '23:59',
-           priority: 'Medium', workload: 'Moderate', weight: '', status: 'Not Started',
+           priority: 'Medium', workload: 'Moderate', weight: '', status: 'Not Started', workDate: '', workMinutes: '',
            reminder: state.settings.default_reminder, recurring: false, notes: '', subtasks: [] };
 }
 
@@ -958,6 +1100,19 @@ function taskDialogHtml() {
           <div class="field"><label>Type</label>${sel('type', TYPES, f.type)}</div>
           <div class="field"><label>Due date</label><input class="input" type="date" data-form="date" value="${f.date}" ${f.canvas ? 'readonly' : ''}></div>
           <div class="field"><label>Due time</label><input class="input" type="time" data-form="time" value="${f.time}" ${f.canvas ? 'readonly' : ''}></div>
+        </div>
+        <hr class="hr">
+        <div class="group-kicker">Work plan</div>
+        <div class="form-grid">
+          <div class="field"><label for="work-date">Work date</label>
+            <input id="work-date" class="input" type="date" data-form="workDate" value="${esc(f.workDate)}"></div>
+          <div class="field"><label for="work-minutes">Planned minutes</label>
+            <input id="work-minutes" class="input" type="number" min="1" max="1440" step="1" data-form="workMinutes"
+              value="${esc(f.workMinutes)}" placeholder="${WORKLOAD_HOURS[f.workload] * 60}">
+            <div class="choice-row">${[30, 60, 120].map(minutes => `<button type="button" class="choice"
+              data-action="plan-duration" data-value="${minutes}" aria-pressed="${Number(f.workMinutes) === minutes}">${plannedDuration(minutes)}</button>`).join('')}</div>
+          </div>
+          <button type="button" class="btn btn-ghost" data-action="plan-clear">Clear work plan</button>
         </div>
         <hr class="hr">
         <div class="group-kicker">Details</div>
@@ -1077,6 +1232,7 @@ async function confirmDeleteCourse() {
 async function saveTask() {
   await withErrorAlert(async () => {
     const f = state.form;
+    if (!f.workDate && f.workMinutes) throw new Error('Choose a work date for your planned minutes.');
     const payload = {
       course_id: COURSE_IDS[f.course],
       name: f.name || 'Untitled task',
@@ -1089,7 +1245,9 @@ async function saveTask() {
       status: f.status,
       notes: f.notes,
       recurring: f.recurring,
-      reminder: f.reminder
+      reminder: f.reminder,
+      work_date: f.workDate || null,
+      work_minutes: f.workDate ? Number(f.workMinutes || WORKLOAD_HOURS[f.workload] * 60) : null
     };
 
     if (state.editingId) {
@@ -1255,6 +1413,7 @@ function render() {
     state.view === 'timeline'  ? viewTimeline() :
     state.view === 'settings'  ? viewSettings() : viewArchive();
 
+  mountPlanScroller();
   renderParseBar();
   renderModal();
 }
@@ -1274,6 +1433,23 @@ document.addEventListener('click', e => {
   }
 
   switch (el.dataset.action) {
+    case 'open-weekly-plan':
+      state.view = 'timeline';
+      state.timelineView = 'plan';
+      state.planPosition = 0;
+      return render();
+    case 'plan-week':
+      state.planPosition = Math.floor(state.planPosition) + Number(el.dataset.offset) * 7;
+      return render();
+    case 'plan-current':
+      state.planPosition = 0;
+      return render();
+    case 'plan-duration':
+      state.form.workMinutes = el.dataset.value;
+      return renderModal();
+    case 'plan-clear':
+      state.form.workDate = state.form.workMinutes = '';
+      return renderModal();
     case 'canvas-inbox-toggle':
       state.canvas.inboxOpen = !state.canvas.inboxOpen;
       return render();
@@ -1343,14 +1519,20 @@ document.addEventListener('click', e => {
         await refreshTasks();
         render();
       });
+    case 'plan-task':
     case 'edit': {
       const t = state.tasks.find(x => x.id === id);
+      const planning = el.dataset.action === 'plan-task';
       state.modal = true; state.editingId = id;
       state.form = { name: t.name, course: t.course, type: t.type, date: toISO(t.off), time: t.time,
                      priority: t.priority, workload: t.workload, weight: t.weight == null ? '' : String(t.weight),
                      status: t.status, reminder: t.reminder, recurring: t.recurring, notes: t.notes, canvas: t.canvas,
+                     workDate: t.workDate || (planning ? toISO(state.view === 'timeline' ? Math.floor(state.planPosition) : 0) : ''),
+                     workMinutes: t.workMinutes ?? (planning ? WORKLOAD_HOURS[t.workload] * 60 : ''),
                      subtasks: t.subtasks.map(s => ({ ...s })) };
-      return renderModal();
+      renderModal();
+      if (planning) document.getElementById('work-date').focus();
+      return;
     }
     case 'add-task':
       state.modal = true; state.editingId = null; state.form = blankForm();
@@ -1440,6 +1622,7 @@ document.addEventListener('change', e => {
   }
   if (t.dataset.filter) { state.filters[t.dataset.filter] = t.value; return render(); }
   if (t.name === 'tlmode') { state.tlMode = t.value; return render(); }
+  if (t.name === 'timeline-view') { state.timelineView = t.value; return render(); }
   if (t.dataset.statusSelect) {
     const id = +t.dataset.statusSelect;
     return withErrorAlert(async () => {
@@ -1518,22 +1701,124 @@ document.addEventListener('click', e => {
   renderModal();
 });
 
-/* drag & drop between kanban columns */
+/* Drag & drop on the Plan board. Keep the source in the DOM throughout the drag. */
+function planDropTarget(element) {
+  const target = element?.closest('[data-plan-date], [data-plan-unplanned]');
+  if (target?.hasAttribute('data-plan-unplanned') && target.contains(state.planDrag.source)) return null;
+  return target || null;
+}
+
+function highlightPlanDrop(target) {
+  const drag = state.planDrag;
+  if (drag.target === target) return;
+  drag.target?.classList.remove('plan-drop-target');
+  target?.classList.add('plan-drop-target');
+  drag.target = target;
+}
+
+function endPlanDrag() {
+  const drag = state.planDrag;
+  if (!drag) return;
+  cancelAnimationFrame(drag.frame);
+  highlightPlanDrop(null);
+  drag.source.classList.remove('plan-dragging');
+  state.planDrag = null;
+}
+
+function scrollPlanWhileDragging() {
+  const drag = state.planDrag;
+  const previous = drag.scroller.scrollLeft;
+  drag.scroller.scrollLeft += drag.scrollSpeed;
+  if (drag.scroller.scrollLeft !== previous) {
+    highlightPlanDrop(planDropTarget(document.elementFromPoint(drag.x, drag.y)));
+  }
+  drag.frame = requestAnimationFrame(scrollPlanWhileDragging);
+}
+
+function movePlanDrag(event) {
+  const drag = state.planDrag;
+  const target = planDropTarget(event.target);
+  highlightPlanDrop(target);
+  if (target) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  }
+
+  const { left, right, top, bottom } = drag.scroller.getBoundingClientRect();
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  const fromLeft = drag.x - left;
+  const fromRight = right - drag.x;
+  const inside = fromLeft >= 0 && fromRight >= 0 && drag.y >= top && drag.y <= bottom;
+  drag.scrollSpeed = !inside ? 0
+    : fromLeft < 28 ? -8 : fromRight < 28 ? 8 : 0;
+  if (drag.scrollSpeed && !drag.frame) {
+    drag.frame = requestAnimationFrame(scrollPlanWhileDragging);
+  } else if (!drag.scrollSpeed && drag.frame) {
+    cancelAnimationFrame(drag.frame);
+    drag.frame = null;
+  }
+}
+
+async function dropPlanTask(event) {
+  const target = planDropTarget(event.target);
+  const task = state.tasks.find(task => task.id === state.planDrag.id);
+  endPlanDrag();
+  if (!target || !task) return;
+  event.preventDefault();
+  const workDate = target.dataset.planDate ?? null;
+  if (workDate === task.workDate) return;
+  const plan = { work_date: workDate };
+  if (!workDate) plan.work_minutes = null;
+  else if (!task.workDate) plan.work_minutes = WORKLOAD_HOURS[task.workload] * 60;
+  state.planDropPending = true;
+  try {
+    await withErrorAlert(async () => {
+      const saved = fromApi(await api('PATCH', `/tasks/${task.id}`, plan));
+      state.tasks = state.tasks.map(task => task.id === saved.id ? saved : task);
+      render();
+    });
+  } finally {
+    state.planDropPending = false;
+  }
+}
+
+/* Drag & drop between Kanban columns or Plan days. */
 document.addEventListener('dragstart', e => {
+  const planCard = e.target.closest('[data-plan-drag]');
+  if (planCard) {
+    if (state.planDropPending) return e.preventDefault();
+    state.planDrag = {
+      id: Number(planCard.dataset.planDrag), source: planCard,
+      scroller: document.querySelector('.plan-days'), target: null, frame: null
+    };
+    e.dataTransfer.setData('text/plain', planCard.dataset.planDrag);
+    e.dataTransfer.effectAllowed = 'move';
+    planCard.classList.add('plan-dragging');
+    return;
+  }
   const card = e.target.closest('[data-card]');
   if (!card) return;
   state.dragId = +card.dataset.card;
   card.classList.add('dragging');
   e.dataTransfer.effectAllowed = 'move';
 });
-document.addEventListener('dragend', () => { state.dragId = null; state.dragOver = null; render(); });
+document.addEventListener('dragend', e => {
+  if (e.target.closest('[data-plan-drag]')) return endPlanDrag();
+  if (!e.target.closest('[data-card]')) return;
+  state.dragId = null;
+  state.dragOver = null;
+  render();
+});
 document.addEventListener('dragover', e => {
+  if (state.planDrag) return movePlanDrag(e);
   const col = e.target.closest('[data-drop]');
   if (!col) return;
   e.preventDefault();
   if (state.dragOver !== col.dataset.drop) { state.dragOver = col.dataset.drop; render(); }
 });
 document.addEventListener('drop', e => {
+  if (state.planDrag) return dropPlanTask(e);
   const col = e.target.closest('[data-drop]');
   if (!col || state.dragId == null) return;
   e.preventDefault();

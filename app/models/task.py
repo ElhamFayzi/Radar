@@ -77,6 +77,8 @@ class Task(db.Model):
     canvas_url: db.Mapped[Optional[str]]
     canvas_description: db.Mapped[Optional[str]] = db.mapped_column(db.Text)
     canvas_due_at_utc: db.Mapped[Optional[str]]
+    work_date: db.Mapped[Optional[date]]
+    work_minutes: db.Mapped[Optional[int]]
 
     course: db.Mapped["Course"] = db.relationship(back_populates="tasks")
     subtasks: db.Mapped[List["Subtask"]] = db.relationship(
@@ -91,6 +93,8 @@ class Task(db.Model):
             "type": self.type.value,
             "due_date": self.due_date.isoformat(),
             "due_time": self.due_time.strftime("%H:%M"),
+            "work_date": self.work_date.isoformat() if self.work_date else None,
+            "work_minutes": self.work_minutes,
             "priority": self.priority.value,
             "workload": self.workload.value,
             "weight": self.weight,

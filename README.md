@@ -101,6 +101,18 @@ by hand:
 ./scripts/make_shortcut.sh ~/some/other/folder
 ```
 
+## Weekly planning
+
+Open **Timeline → Plan** to schedule work separately from assignment deadlines.
+Choose **Plan work** on an unplanned task, pick a date and duration, and save.
+Each day shows its planned time and upcoming deadlines. Open a work card to
+reschedule it, adjust its duration, or clear the plan.
+Scroll left or right to browse dates, use the arrows to jump a week, or
+click **Today** to return to the current day.
+Drag an unplanned task onto a day to schedule it with a workload-based
+duration, or drag an existing work block to move it with the same duration.
+Drop a work block back into **Unplanned** to clear its work date and duration.
+
 ## Canvas assignment sync
 
 In Radar, go to **Settings → Canvas**. Paste the private **Calendar Feed** link
