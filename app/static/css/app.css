@@ -341,6 +341,14 @@ body { margin: 0; overflow: hidden; }
   color: var(--color-accent); margin-bottom: 10px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
 .form-grid .span-2 { grid-column: span 2; }
+.work-plan-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.work-plan-block {
+  min-width: 0; margin: 10px 0 0; padding: 8px 12px;
+  border: 1px solid var(--color-divider); border-radius: var(--radius-md);
+}
+.work-plan-block legend { padding: 0 5px; font-size: 12px; }
+.work-plan-block .choice-row { margin-top: 6px; }
+.work-plan-block > button { margin-top: 6px; }
 .choice-row { display: flex; gap: 6px; }
 .choice { flex: 1; padding: 7px 4px; font: inherit; font-size: 12.5px; cursor: pointer;
   border-radius: var(--radius-md); background: transparent;

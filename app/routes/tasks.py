@@ -14,6 +14,7 @@ from app.models import (
     TaskType,
     Workload,
 )
+from app.models.work_block import WorkBlock
 
 tasks_bp = Blueprint("tasks", __name__, url_prefix="/api/tasks")
 
@@ -88,6 +89,60 @@ def _maintain_recurring_series():
         db.session.commit()
 
 
+def _work_block_values(data, block=None):
+    if not isinstance(data, dict):
+        raise ValueError("Each work block needs a work date and planned minutes.")
+    work_date = data.get("work_date", block.work_date.isoformat() if block else None)
+    minutes = data.get("work_minutes", block.work_minutes if block else None)
+    try:
+        day = date.fromisoformat(work_date)
+        if day.isoformat() != work_date:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("Choose a work date in YYYY-MM-DD format.") from None
+    if type(minutes) is not int or not 1 <= minutes <= 1440:
+        raise ValueError("Planned minutes must be a whole number from 1 to 1440.")
+    return day, minutes
+
+
+def _apply_work_plan(task, data):
+    # The original fields remain usable by single-block clients.
+    if "work_blocks" in data:
+        if "work_date" in data or "work_minutes" in data:
+            raise ValueError("Choose one work plan format.")
+        incoming = data["work_blocks"]
+        if not isinstance(incoming, list):
+            raise ValueError("Work blocks must be a list.")
+        existing = {block.id: block for block in task.work_blocks}
+        blocks = []
+        for entry in incoming:
+            if not isinstance(entry, dict):
+                raise ValueError("Each work block needs a work date and planned minutes.")
+            block = WorkBlock()
+            if "id" in entry:
+                block_id = entry["id"]
+                if type(block_id) is not int or block_id not in existing:
+                    raise ValueError("Work block could not be found. Refresh the task and try again.")
+                block = existing.pop(block_id)
+            block.work_date, block.work_minutes = _work_block_values(entry)
+            blocks.append(block)
+        task.work_blocks = blocks
+    elif "work_date" in data or "work_minutes" in data:
+        if len(task.work_blocks) > 1:
+            raise ValueError("Use the work block controls to edit a plan with multiple blocks.")
+        block = task.work_blocks[0] if task.work_blocks else None
+        work_date = data.get("work_date", block.work_date.isoformat() if block else None)
+        minutes = data.get("work_minutes", block.work_minutes if block else None)
+        if work_date is None and minutes is None:
+            task.work_blocks.clear()
+        else:
+            day, minutes = _work_block_values(data, block)
+            if block is None:
+                task.work_blocks.append(WorkBlock(work_date=day, work_minutes=minutes))
+            else:
+                block.work_date, block.work_minutes = day, minutes
+
+
 def _apply_task_payload(task, data):
     """Apply a JSON payload's fields onto a Task. Returns an error string, or None on success."""
     if "course_id" in data:
@@ -130,21 +185,10 @@ def _apply_task_payload(task, data):
     if "weight" in data:
         task.weight = None if data["weight"] in (None, "") else float(data["weight"])
 
-    if "work_date" in data or "work_minutes" in data:
-        work_date = data.get("work_date", task.work_date.isoformat() if task.work_date else None)
-        minutes = data.get("work_minutes", task.work_minutes)
-        if work_date is None and minutes is None:
-            task.work_date = task.work_minutes = None
-        else:
-            try:
-                work_day = date.fromisoformat(work_date)
-                if work_day.isoformat() != work_date:
-                    raise ValueError
-            except (TypeError, ValueError):
-                return "Choose a work date in YYYY-MM-DD format."
-            if type(minutes) is not int or not 1 <= minutes <= 1440:
-                return "Planned minutes must be a whole number from 1 to 1440."
-            task.work_date, task.work_minutes = work_day, minutes
+    try:
+        _apply_work_plan(task, data)
+    except ValueError as error:
+        return str(error)
 
     if "notes" in data:
         task.notes = data["notes"]
@@ -245,6 +289,32 @@ def delete_task(task_id):
     db.session.delete(task)
     db.session.commit()
     return "", 204
+
+
+@tasks_bp.post("/<int:task_id>/work-blocks")
+def add_work_block(task_id):
+    task = Task.query.get_or_404(task_id)
+    try:
+        day, minutes = _work_block_values(request.get_json(silent=True))
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    task.work_blocks.append(WorkBlock(work_date=day, work_minutes=minutes))
+    db.session.commit()
+    return jsonify(task.to_dict()), 201
+
+
+@tasks_bp.route("/<int:task_id>/work-blocks/<int:block_id>", methods=["PATCH", "DELETE"])
+def change_work_block(task_id, block_id):
+    block = WorkBlock.query.filter_by(task_id=task_id, id=block_id).first_or_404()
+    if request.method == "DELETE":
+        db.session.delete(block)
+    else:
+        try:
+            block.work_date, block.work_minutes = _work_block_values(request.get_json(silent=True), block)
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+    db.session.commit()
+    return jsonify(db.session.get(Task, task_id).to_dict())
 
 
 @tasks_bp.route("/<int:task_id>/subtasks", methods=["POST"])

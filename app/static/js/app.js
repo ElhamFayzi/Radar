@@ -81,8 +81,7 @@ function fromApi(t) {
     type: t.type,
     dueDate: t.due_date,
     time: t.due_time,
-    workDate: t.work_date,
-    workMinutes: t.work_minutes,
+    workBlocks: t.work_blocks,
     priority: t.priority,
     workload: t.workload,
     weight: t.weight,
@@ -250,14 +249,17 @@ function filterBar(trailing) {
 /* ── views ───────────────────────────────────────────────── */
 
 function todaysPlanHtml() {
-  const tasks = state.tasks.filter(task => task.workDate === toISO(0));
-  const minutes = tasks.reduce((total, task) => total + task.workMinutes, 0);
+  const today = toISO(0);
+  const blocks = state.tasks.flatMap(task => task.workBlocks
+    .filter(block => block.work_date === today).map(block => ({ task, block })));
+  const minutes = blocks.reduce((total, { block }) => total + block.work_minutes, 0);
   return `<section class="card elev-sm panel todays-plan" aria-label="Today’s plan">
     <h5>Today’s plan</h5>
-    ${tasks.length ? `<p class="muted-sm">${plannedDuration(minutes)} planned</p>
-      <ul>${tasks.map(task => `<li><button type="button" class="view-link" data-action="plan-task" data-id="${task.id}">
+    ${blocks.length ? `<p class="muted-sm">${plannedDuration(minutes)} planned</p>
+      <ul>${blocks.map(({ task, block }) => `<li><button type="button" class="view-link" data-action="plan-task"
+        data-id="${task.id}" data-block-id="${block.id}">
         <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''} <span class="muted-sm">· ${esc(task.course)}</span></span>
-        <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
+        <span class="plan-duration">${plannedDuration(block.work_minutes)}</span>
       </button></li>`).join('')}</ul>` : '<p class="muted-sm">No work scheduled for today.</p>'}
     <button type="button" class="btn btn-secondary" data-action="open-weekly-plan">Open weekly plan</button>
   </section>`;
@@ -275,12 +277,13 @@ function reminderDigestHtml() {
       <div class="reminder-copy">
         <strong>${esc(task.name)}</strong>
         <div class="muted-sm">${esc(task.course)} · Due ${task.dueLabel} at ${task.dueTime}${taskTimeTag(task)}</div>
-        ${task.workDate ? `<div class="muted-sm">Planned ${fmt(toOffset(task.workDate))}</div>` : ''}
+        ${task.workBlocks.length === 1 ? `<div class="muted-sm">Planned ${fmt(toOffset(task.workBlocks[0].work_date))}</div>`
+          : task.workBlocks.length > 1 ? `<div class="muted-sm">${task.workBlocks.length} work blocks planned</div>` : ''}
       </div>
       <div class="reminder-actions">
         <button type="button" class="btn btn-ghost" data-action="edit" data-id="${task.id}">Open task</button>
         <button type="button" class="btn btn-secondary" data-action="plan-task" data-id="${task.id}">
-          ${task.workDate ? 'Edit plan' : 'Plan work'}
+          ${task.workBlocks.length ? 'Edit plan' : 'Plan work'}
         </button>
       </div>
     </li>`).join('')}</ul>` : '<p class="muted-sm">No upcoming reminders.</p>'}
@@ -490,9 +493,9 @@ function planDaysHtml(first, count) {
   const workByDate = new Map();
   const deadlinesByDay = new Map();
   for (const task of all()) {
-    if (task.workDate) {
-      if (!workByDate.has(task.workDate)) workByDate.set(task.workDate, []);
-      workByDate.get(task.workDate).push(task);
+    for (const block of task.workBlocks) {
+      if (!workByDate.has(block.work_date)) workByDate.set(block.work_date, []);
+      workByDate.get(block.work_date).push({ task, block });
     }
     if (task.status !== 'Done') {
       if (!deadlinesByDay.has(task.off)) deadlinesByDay.set(task.off, []);
@@ -504,7 +507,7 @@ function planDaysHtml(first, count) {
     const iso = toISO(off);
     const work = workByDate.get(iso) || [];
     const deadlines = deadlinesByDay.get(off) || [];
-    const minutes = work.reduce((total, task) => total + task.workMinutes, 0);
+    const minutes = work.reduce((total, { block }) => total + block.work_minutes, 0);
     return `<section class="tl-col plan-day${off === 0 ? ' today' : ''}" data-plan-day="${off}" data-plan-date="${iso}" aria-label="${esc(fmt(off))}">
       <div class="tl-col-head">
         <div class="tl-dow">${off === 0 ? 'Today' : DOW[dateFor(off).getDay()]}</div>
@@ -512,10 +515,11 @@ function planDaysHtml(first, count) {
         <div class="muted-sm">${plannedDuration(minutes)} planned</div>
       </div>
       <div class="plan-day-body">
-        ${work.map(task => `<button type="button" class="plan-work-card" draggable="true" data-plan-drag="${task.id}" data-action="plan-task"
+        ${work.map(({ task, block }) => `<button type="button" class="plan-work-card" draggable="true"
+          data-plan-drag="${task.id}" data-action="plan-task" data-block-id="${block.id}"
           data-id="${task.id}" style="--c:${task.color}">
           <span>${esc(task.name)}${task.status === 'Done' ? ' ✓' : ''}</span>
-          <span class="plan-duration">${plannedDuration(task.workMinutes)}</span>
+          <span class="plan-duration">${plannedDuration(block.work_minutes)}</span>
         </button>`).join('')}
         ${deadlines.map(task => `<button type="button" class="plan-deadline" data-action="${task.canvas?.assumed_time ? 'review-due-time' : 'edit'}"
           data-id="${task.id}" style="--c:${task.color}">
@@ -529,7 +533,7 @@ function planDaysHtml(first, count) {
 function viewWeeklyPlan() {
   const tasks = all();
   const first = Math.floor(state.planPosition) - PLAN_BUFFER_DAYS;
-  const unplanned = tasks.filter(task => task.status !== 'Done' && !task.workDate).sort((a, b) => b.score - a.score);
+  const unplanned = tasks.filter(task => task.status !== 'Done' && !task.workBlocks.length).sort((a, b) => b.score - a.score);
   return `<div class="view-pad plan-view">
     ${timelineSwitch()}
     <div class="plan-toolbar">
@@ -550,7 +554,7 @@ function viewWeeklyPlan() {
           <button type="button" class="btn btn-ghost" data-action="plan-task" data-id="${task.id}"
             aria-label="Plan work for ${esc(task.name)}">Plan work</button>
         </li>`).join('')}</ul>` : '<p class="muted-sm">No unplanned tasks.</p>'}
-        <p class="muted-sm">Drop a scheduled block here to clear its plan.</p>
+        <p class="muted-sm">Drop a work block here to remove it.</p>
       </aside>
     </div>
   </div>`;
@@ -1097,7 +1101,7 @@ function viewSettings() {
 
 function blankForm() {
   return { name: '', course: Object.keys(COURSES)[0] || '', type: 'Homework', date: toISO(2), time: '23:59',
-           priority: 'Medium', workload: 'Moderate', weight: '', status: 'Not Started', workDate: '', workMinutes: '',
+           priority: 'Medium', workload: 'Moderate', weight: '', status: 'Not Started', workBlocks: [],
            reminder: state.settings.default_reminder, recurring: false, notes: '', subtasks: [] };
 }
 
@@ -1107,6 +1111,43 @@ function renderModal() {
   if (state.courseModal) { root.innerHTML = courseDialogHtml(); return; }
   if (state.deleteCourseModal) { root.innerHTML = deleteCourseDialogHtml(); return; }
   root.innerHTML = '';
+}
+
+function newWorkBlock(workload) {
+  const day = state.view === 'timeline' && state.timelineView === 'plan' ? Math.floor(state.planPosition) : 0;
+  return { work_date: toISO(day), work_minutes: WORKLOAD_HOURS[workload] * 60 };
+}
+
+function workPlanHtml(form) {
+  return `<section class="task-work-plan" aria-label="Work plan">
+    <div class="work-plan-heading">
+      <div class="group-kicker">Work plan</div>
+      <button type="button" class="btn btn-secondary" data-action="plan-add-block">Add work block</button>
+    </div>
+    ${form.workBlocks.length ? form.workBlocks.map((block, index) => `<fieldset class="work-plan-block">
+      <legend>Work block ${index + 1}</legend>
+      <div class="form-grid">
+        <div class="field"><label for="work-date-${index}">Work date</label>
+          <input id="work-date-${index}" class="input" type="date" data-work-index="${index}"
+            data-work-field="work_date" value="${esc(block.work_date)}"></div>
+        <div class="field"><label for="work-minutes-${index}">Planned minutes</label>
+          <input id="work-minutes-${index}" class="input" type="number" min="1" max="1440" step="1"
+            data-work-index="${index}" data-work-field="work_minutes" value="${esc(block.work_minutes)}">
+          <div class="choice-row">${[30, 60, 120].map(minutes => `<button type="button" class="choice"
+            data-action="plan-duration" data-index="${index}" data-value="${minutes}"
+            aria-pressed="${Number(block.work_minutes) === minutes}">${plannedDuration(minutes)}</button>`).join('')}</div>
+        </div>
+      </div>
+      <button type="button" class="btn btn-ghost" data-action="plan-remove-block" data-index="${index}">Remove work block</button>
+    </fieldset>`).join('') : '<p class="muted-sm">No work blocks scheduled.</p>'}
+  </section>`;
+}
+
+function renderWorkPlan(focusId) {
+  const scroll = document.querySelector('.task-dialog .dialog-scroll')?.scrollTop || 0;
+  renderModal();
+  document.querySelector('.task-dialog .dialog-scroll').scrollTop = scroll;
+  if (focusId) document.getElementById(focusId)?.focus();
 }
 
 function taskDialogHtml() {
@@ -1148,18 +1189,7 @@ function taskDialogHtml() {
           </div>
         </div>
         <hr class="hr">
-        <div class="group-kicker">Work plan</div>
-        <div class="form-grid">
-          <div class="field"><label for="work-date">Work date</label>
-            <input id="work-date" class="input" type="date" data-form="workDate" value="${esc(f.workDate)}"></div>
-          <div class="field"><label for="work-minutes">Planned minutes</label>
-            <input id="work-minutes" class="input" type="number" min="1" max="1440" step="1" data-form="workMinutes"
-              value="${esc(f.workMinutes)}" placeholder="${WORKLOAD_HOURS[f.workload] * 60}">
-            <div class="choice-row">${[30, 60, 120].map(minutes => `<button type="button" class="choice"
-              data-action="plan-duration" data-value="${minutes}" aria-pressed="${Number(f.workMinutes) === minutes}">${plannedDuration(minutes)}</button>`).join('')}</div>
-          </div>
-          <button type="button" class="btn btn-ghost" data-action="plan-clear">Clear work plan</button>
-        </div>
+        ${workPlanHtml(f)}
         <hr class="hr">
         <div class="group-kicker">Details</div>
         <div class="form-grid">
@@ -1278,7 +1308,6 @@ async function confirmDeleteCourse() {
 async function saveTask() {
   await withErrorAlert(async () => {
     const f = state.form;
-    if (!f.workDate && f.workMinutes) throw new Error('Choose a work date for your planned minutes.');
     const payload = {
       course_id: COURSE_IDS[f.course],
       name: f.name || 'Untitled task',
@@ -1291,10 +1320,11 @@ async function saveTask() {
       status: f.status,
       notes: f.notes,
       recurring: f.recurring,
-      reminder: f.reminder,
-      work_date: f.workDate || null,
-      work_minutes: f.workDate ? Number(f.workMinutes || WORKLOAD_HOURS[f.workload] * 60) : null
+      reminder: f.reminder
     };
+    if (f.workPlanChanged) {
+      payload.work_blocks = f.workBlocks.map(block => ({ ...block, work_minutes: Number(block.work_minutes) }));
+    }
 
     if (state.editingId) {
       if (f.canvas) {
@@ -1494,11 +1524,18 @@ document.addEventListener('click', e => {
       state.planPosition = 0;
       return render();
     case 'plan-duration':
-      state.form.workMinutes = el.dataset.value;
-      return renderModal();
-    case 'plan-clear':
-      state.form.workDate = state.form.workMinutes = '';
-      return renderModal();
+      state.form.workBlocks[Number(el.dataset.index)].work_minutes = Number(el.dataset.value);
+      state.form.workPlanChanged = true;
+      return renderWorkPlan(`work-minutes-${el.dataset.index}`);
+    case 'plan-add-block': {
+      const index = state.form.workBlocks.push(newWorkBlock(state.form.workload)) - 1;
+      state.form.workPlanChanged = true;
+      return renderWorkPlan(`work-date-${index}`);
+    }
+    case 'plan-remove-block':
+      state.form.workBlocks.splice(Number(el.dataset.index), 1);
+      state.form.workPlanChanged = true;
+      return renderWorkPlan();
     case 'canvas-inbox-toggle':
       state.canvas.inboxOpen = !state.canvas.inboxOpen;
       return render();
@@ -1574,16 +1611,21 @@ document.addEventListener('click', e => {
       const t = state.tasks.find(x => x.id === id);
       if (!t) return;
       const planning = el.dataset.action === 'plan-task';
+      const workBlocks = t.workBlocks.map(block => ({ ...block }));
+      const makeFirstBlock = planning && !workBlocks.length;
+      if (makeFirstBlock) workBlocks.push(newWorkBlock(t.workload));
       state.modal = true; state.editingId = id;
       state.form = { name: t.name, course: t.course, type: t.type, date: t.dueDate, time: t.time,
                      priority: t.priority, workload: t.workload, weight: t.weight == null ? '' : String(t.weight),
                      status: t.status, reminder: t.reminder, recurring: t.recurring, notes: t.notes, canvas: t.canvas,
                      originalDueTime: t.time, confirmDueTime: false,
-                     workDate: t.workDate || (planning ? toISO(state.view === 'timeline' ? Math.floor(state.planPosition) : 0) : ''),
-                     workMinutes: t.workMinutes ?? (planning ? WORKLOAD_HOURS[t.workload] * 60 : ''),
+                     workBlocks, workPlanChanged: makeFirstBlock,
                      subtasks: t.subtasks.map(s => ({ ...s })) };
       renderModal();
-      if (planning) document.getElementById('work-date').focus();
+      if (planning) {
+        const index = workBlocks.findIndex(block => block.id === Number(el.dataset.blockId));
+        document.getElementById(`work-date-${Math.max(0, index)}`)?.focus();
+      }
       if (el.dataset.action === 'review-due-time') document.getElementById('task-due-time').focus();
       return;
     }
@@ -1699,6 +1741,16 @@ document.addEventListener('change', e => {
 });
 
 document.addEventListener('input', e => {
+  if (e.target.dataset.workField) {
+    state.form.workBlocks[Number(e.target.dataset.workIndex)][e.target.dataset.workField] = e.target.value;
+    state.form.workPlanChanged = true;
+    if (e.target.dataset.workField === 'work_minutes') {
+      for (const option of e.target.closest('.field').querySelectorAll('[data-action="plan-duration"]')) {
+        option.setAttribute('aria-pressed', option.dataset.value === e.target.value);
+      }
+    }
+    return;
+  }
   if (e.target.id === 'canvas-feed') {
     state.canvas.feed = e.target.value;
     if (state.canvas.preview) {
@@ -1816,19 +1868,22 @@ function movePlanDrag(event) {
 
 async function dropPlanTask(event) {
   const target = planDropTarget(event.target);
-  const task = state.tasks.find(task => task.id === state.planDrag.id);
+  const { id, blockId } = state.planDrag;
+  const task = state.tasks.find(task => task.id === id);
+  const block = task?.workBlocks.find(block => block.id === blockId);
   endPlanDrag();
-  if (!target || !task) return;
+  if (!target || !task || (blockId && !block)) return;
   event.preventDefault();
   const workDate = target.dataset.planDate ?? null;
-  if (workDate === task.workDate) return;
-  const plan = { work_date: workDate };
-  if (!workDate) plan.work_minutes = null;
-  else if (!task.workDate) plan.work_minutes = WORKLOAD_HOURS[task.workload] * 60;
+  if (workDate === (block?.work_date ?? null)) return;
+  const url = `/tasks/${id}/work-blocks`;
   state.planDropPending = true;
   try {
     await withErrorAlert(async () => {
-      const saved = fromApi(await api('PATCH', `/tasks/${task.id}`, plan));
+      const updated = block
+        ? await api(workDate ? 'PATCH' : 'DELETE', `${url}/${block.id}`, workDate ? { work_date: workDate } : undefined)
+        : await api('POST', url, { work_date: workDate, work_minutes: WORKLOAD_HOURS[task.workload] * 60 });
+      const saved = fromApi(updated);
       state.tasks = state.tasks.map(task => task.id === saved.id ? saved : task);
       render();
     });
@@ -1843,7 +1898,7 @@ document.addEventListener('dragstart', e => {
   if (planCard) {
     if (state.planDropPending) return e.preventDefault();
     state.planDrag = {
-      id: Number(planCard.dataset.planDrag), source: planCard,
+      id: Number(planCard.dataset.planDrag), blockId: Number(planCard.dataset.blockId) || null, source: planCard,
       scroller: document.querySelector('.plan-days'), target: null, frame: null
     };
     e.dataTransfer.setData('text/plain', planCard.dataset.planDrag);
