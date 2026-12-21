@@ -41,7 +41,10 @@ const state = {
   deleteCourseModal: false, deleteCourseForm: null,
   dragId: null, dragOver: null,
   settings: { default_reminder: '2 days before' },
-  canvas: { status: null, preview: null, feed: '', mappings: {}, links: {}, busy: false, message: '' }
+  canvas: {
+    status: null, preview: null, feed: '', mappings: {}, links: {}, busy: false, message: '',
+    historyOpen: false, history: null, historyError: ''
+  }
 };
 
 const COURSE_SWATCHES = [
@@ -523,11 +526,86 @@ function viewArchive() {
   </div>`;
 }
 
+function canvasDeadlineLabel(deadline) {
+  const time = deadline.time.replace(/:00$/, '');
+  return `${deadline.date} ${time}${deadline.utc === null ? ' (assumed)' : ''}`;
+}
+
+function canvasHistoryHtml() {
+  const { historyOpen, history, historyError } = state.canvas;
+  const triggers = { import: 'Import', manual: 'Manual sync', automatic: 'Automatic sync' };
+  return `<div style="margin-top:12px">
+    <button type="button" class="btn btn-secondary" data-action="canvas-history"
+      aria-expanded="${historyOpen}" aria-controls="canvas-history-results">Sync history</button>
+    <div id="canvas-history-results" ${historyOpen ? '' : 'hidden'}>
+      ${historyError ? `<p class="muted-sm">${esc(historyError)}</p>` : ''}
+      ${!history && !historyError ? '<p class="muted-sm">Loading sync history…</p>' : ''}
+      ${history?.length === 0 ? '<p class="muted-sm">No syncs recorded yet.</p>' : ''}
+      ${(history || []).map(run => `<details style="margin-top:8px">
+        <summary>${esc(new Date(run.finished_at).toLocaleString())} · ${esc(triggers[run.trigger] || 'Sync')} ·
+          ${run.error ? 'Failed' : `${run.totals.added} added, ${run.totals.updated} updated, ${run.totals.linked} linked`}</summary>
+        ${run.error ? `<p>${esc(run.error)}</p>` : `
+          <p class="muted-sm">${run.totals.unchanged} unchanged, ${run.totals.skipped} skipped.${run.totals.unmapped ? ' Preview the import to map courses.' : ''}</p>
+          ${run.changes.length ? `<ul>${run.changes.map(change => `<li>
+            <strong>${esc(change.title)}</strong> <span class="muted-sm">(${esc(change.course)})</span>
+            · ${change.kind === 'added' ? 'Added, due' : `Deadline moved from ${esc(canvasDeadlineLabel(change.previous_deadline))} to`}
+            ${esc(canvasDeadlineLabel(change.deadline))}
+          </li>`).join('')}</ul>` : ''}`}
+      </details>`).join('')}
+    </div>
+  </div>`;
+}
+
+async function refreshCanvasHistory() {
+  const canvas = state.canvas;
+  canvas.historyError = '';
+  try {
+    canvas.history = await api('GET', '/canvas/history');
+  } catch {
+    canvas.historyError = 'Could not load Canvas sync history.';
+  }
+}
+
+async function toggleCanvasHistory() {
+  const canvas = state.canvas;
+  canvas.historyOpen = !canvas.historyOpen;
+  render();
+  if (canvas.historyOpen) {
+    await refreshCanvasHistory();
+    if (state.view === 'settings') renderAfterCanvasRefresh();
+  }
+}
+
+async function disconnectCanvas() {
+  const canvas = state.canvas;
+  if (canvas.busy || !window.confirm('Disconnect Canvas? Radar will remove the saved feed link and keep your imported tasks and notes.')) return;
+  canvas.busy = true;
+  render();
+  try {
+    canvas.status = await api('DELETE', '/canvas');
+    canvas.feed = '';
+    canvas.preview = null;
+    canvas.mappings = {};
+    canvas.links = {};
+    canvas.message = 'Canvas disconnected. Your imported tasks are still in Radar.';
+  } catch (error) {
+    canvas.message = error.message;
+  } finally {
+    canvas.busy = false;
+    scheduleCanvasRefresh();
+    render();
+  }
+}
+
 function canvasSettingsHtml() {
   const { status, preview, mappings, links, busy, message } = state.canvas;
   const disabled = busy ? 'disabled' : '';
   return `<section class="settings-section">
-    <h5>Canvas</h5>
+    <h5 class="canvas-heading">Canvas
+      <span class="canvas-connection-status ${status?.connected ? 'is-connected' : 'is-disconnected'}">
+        ${status?.connected ? 'Connected' : 'Disconnected'}
+      </span>
+    </h5>
     <p class="muted-sm">${status?.connected
       ? `Last synced ${esc(new Date(status.last_synced_at).toLocaleString())}`
       : 'Copy your Calendar Feed link from the Canvas Calendar sidebar.'}</p>
@@ -540,6 +618,7 @@ function canvasSettingsHtml() {
     <div class="choice-row" style="margin-top:10px">
       <button type="button" class="btn btn-secondary" data-action="canvas-preview" ${disabled}>Preview import</button>
       ${status?.connected ? `<button type="button" class="btn btn-primary" data-action="canvas-sync" ${disabled}>Sync now</button>` : ''}
+      ${status?.connected ? `<button type="button" class="btn btn-secondary" data-action="canvas-disconnect" ${disabled}>Disconnect Canvas</button>` : ''}
     </div>
     ${status?.connected ? `<div class="field" style="margin-top:10px">
       <label><input type="checkbox" id="canvas-auto-sync" ${status.auto_sync ? 'checked' : ''} ${disabled}>
@@ -578,6 +657,7 @@ function canvasSettingsHtml() {
           </ul>`}
         </fieldset>`).join('')}
       <button type="button" class="btn btn-primary" data-action="canvas-confirm" ${disabled}>Confirm import</button>` : ''}
+    ${canvasHistoryHtml()}
   </section>`;
 }
 
@@ -673,6 +753,7 @@ async function canvasAction(action, automatic = false) {
   } catch (error) {
     canvas.message = automatic ? `Automatic sync failed. ${error.message}` : error.message;
   } finally {
+    if (action !== 'canvas-preview' && canvas.historyOpen) await refreshCanvasHistory();
     canvas.busy = false;
     if (action !== 'canvas-preview') {
       canvasRefreshDue = Date.now() + CANVAS_REFRESH_MS;
@@ -1091,6 +1172,8 @@ document.addEventListener('click', e => {
   }
 
   switch (el.dataset.action) {
+    case 'canvas-history': return toggleCanvasHistory();
+    case 'canvas-disconnect': return disconnectCanvas();
     case 'canvas-preview':
     case 'canvas-confirm':
     case 'canvas-sync':

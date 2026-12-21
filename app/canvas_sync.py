@@ -7,7 +7,20 @@ from datetime import datetime, timezone
 from app.canvas_feed import FeedError
 from app.extensions import db
 from app.models import Course, Settings, Task
-from app.models.canvas import CanvasConnection
+from app.models.canvas import CanvasConnection, CanvasSyncRun
+
+
+HISTORY_LIMIT = 20
+
+
+def record_sync(trigger, *, totals=None, changes=None, error=None):
+    db.session.add(CanvasSyncRun(
+        finished_at=datetime.now(timezone.utc).isoformat(),
+        trigger=trigger, totals=totals, changes=changes or [], error=error,
+    ))
+    db.session.flush()
+    expired = db.select(CanvasSyncRun.id).order_by(CanvasSyncRun.id.desc()).offset(HISTORY_LIMIT)
+    db.session.execute(db.delete(CanvasSyncRun).where(CanvasSyncRun.id.in_(expired)))
 
 
 def snapshot_id(host, assignments):
@@ -57,6 +70,10 @@ def _source_fields(item):
     }
 
 
+def _deadline(day, time, utc):
+    return {"date": day.isoformat(), "time": time.isoformat(), "utc": utc}
+
+
 def apply_sync(connection, url, host, assignments, mappings=None, links=None):
     """Stage a single sync. The caller commits the connection and all task writes together."""
     if connection is None:
@@ -94,6 +111,7 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None):
             destinations[course_id] = course
 
     totals = dict(added=0, updated=0, unchanged=0, linked=0, skipped=0, unmapped=0)
+    changes = []
     existing = _existing_tasks(host)
     reminder = db.session.scalar(db.select(Settings.default_reminder).limit(1))
     links = dict(links or {})
@@ -118,17 +136,25 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None):
                 totals["unmapped"] += 1
             continue
         fields = _source_fields(item)
+        deadline = _deadline(item.due_date, item.due_time, item.due_at_utc)
         if task is None:
             task = Task(canvas_host=host, canvas_uid=item.uid)
             if reminder is not None:
                 task.reminder = reminder
             db.session.add(task)
             totals["added"] += 1
+            changes.append({"kind": "added", "title": item.title, "course": course.name, "deadline": deadline})
         elif link is None:
             changed = task.course_id != course.id or any(
                 getattr(task, field) != value for field, value in fields.items()
             )
             totals["updated" if changed else "unchanged"] += 1
+            previous_deadline = _deadline(task.due_date, task.due_time, task.canvas_due_at_utc)
+            if previous_deadline != deadline:
+                changes.append({
+                    "kind": "deadline", "title": item.title, "course": course.name,
+                    "previous_deadline": previous_deadline, "deadline": deadline,
+                })
         task.course = course
         task.canvas_host, task.canvas_uid = host, item.uid
         for field, value in fields.items():
@@ -140,4 +166,4 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None):
     connection.course_mappings = selected
     connection.last_synced_at = datetime.now(timezone.utc).isoformat()
     db.session.add(connection)
-    return connection, totals
+    return connection, totals, changes

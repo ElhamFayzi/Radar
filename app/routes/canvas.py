@@ -5,9 +5,9 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.canvas_feed import FeedError, feed_hostname, fetch_feed, parse_feed
-from app.canvas_sync import apply_sync, preview, snapshot_id
+from app.canvas_sync import HISTORY_LIMIT, apply_sync, preview, record_sync, snapshot_id
 from app.extensions import db
-from app.models.canvas import CanvasConnection
+from app.models.canvas import CanvasConnection, CanvasSyncRun
 
 
 canvas_bp = Blueprint("canvas", __name__, url_prefix="/api/canvas")
@@ -34,6 +34,33 @@ def _feed(data, connection):
 @canvas_bp.get("")
 def canvas_status():
     return jsonify(_status(db.session.get(CanvasConnection, 1)))
+
+
+@canvas_bp.get("/history")
+def canvas_history():
+    query = db.select(CanvasSyncRun).order_by(CanvasSyncRun.id.desc()).limit(HISTORY_LIMIT)
+    return jsonify([run.to_dict() for run in db.session.scalars(query)])
+
+
+@canvas_bp.delete("")
+def canvas_disconnect():
+    try:
+        db.session.execute(db.delete(CanvasConnection).where(CanvasConnection.id == 1))
+        db.session.commit()
+    except OperationalError:
+        db.session.rollback()
+        return jsonify(error="Could not disconnect Canvas. Please try again."), 409
+    return jsonify(_status(None))
+
+
+def _sync_failure(trigger, message, status):
+    db.session.rollback()
+    try:
+        record_sync(trigger, error=message)
+        db.session.commit()
+    except (IntegrityError, OperationalError):
+        db.session.rollback()
+    return jsonify(error=message), status
 
 
 @canvas_bp.patch("")
@@ -87,18 +114,18 @@ def canvas_sync():
     connection = db.session.get(CanvasConnection, 1)
     if automatic and (connection is None or not connection.auto_sync):
         return jsonify(**_status(connection), paused=True)
+    if connection is None and mappings is None:
+        return jsonify(error="Preview and confirm a Canvas feed first."), 400
+    trigger = "import" if mappings is not None else "automatic" if automatic else "manual"
     try:
-        if connection is None and mappings is None:
-            raise FeedError("Preview and confirm a Canvas feed first.")
         url, host, assignments = _feed(data, connection)
         if mappings is not None and data.get("snapshot") != snapshot_id(host, assignments):
             raise FeedError("The Canvas feed changed after your preview. Preview it again to review the changes.")
-        connection, totals = apply_sync(connection, url, host, assignments, mappings, links)
+        connection, totals, changes = apply_sync(connection, url, host, assignments, mappings, links)
+        record_sync(trigger, totals=totals, changes=changes)
         db.session.commit()
     except FeedError as error:
-        db.session.rollback()
-        return jsonify(error=str(error)), 400
+        return _sync_failure(trigger, str(error), 400)
     except (IntegrityError, OperationalError, StaleDataError):
-        db.session.rollback()
-        return jsonify(error="Could not save the Canvas sync. Please try again."), 409
+        return _sync_failure(trigger, "Could not save the Canvas sync. Please try again.", 409)
     return jsonify(**_status(connection), **totals)

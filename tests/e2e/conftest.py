@@ -7,6 +7,7 @@ from werkzeug.serving import make_server
 from app import create_app
 from app.extensions import db
 from app.models import Course, Settings, Task
+from app.models.canvas import CanvasConnection, CanvasSyncRun
 from config import Config
 
 
@@ -56,6 +57,8 @@ def base_url(flask_app):
 def reset_db(flask_app):
     """Every E2E test starts from a completely empty, known-clean database."""
     with flask_app.app_context():
+        CanvasSyncRun.query.delete()
+        CanvasConnection.query.delete()
         Task.query.delete()
         Course.query.delete()
         Settings.query.delete()

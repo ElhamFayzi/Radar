@@ -1,6 +1,8 @@
 import pytest
 
 from app.canvas_feed import FeedError
+from app.extensions import db
+from app.models.canvas import CanvasConnection
 from tests.conftest import make_task
 
 
@@ -117,3 +119,48 @@ def test_automatic_sync_requires_opt_in(client, feed):
     assert client.patch("/api/canvas", json={"auto_sync": False}).json["auto_sync"] is False
     feed["failed"] = True
     assert client.post("/api/canvas/sync", json={"automatic": True}).json["paused"] is True
+
+
+def test_history_records_changes_and_failures_without_saving_feed_link(client, feed):
+    confirm(client, {"7": "new"})
+    client.patch("/api/canvas", json={"auto_sync": True})
+    feed["content"] = calendar(
+        assignment(1, ":20261110T120000Z", "Quiz"),
+        assignment(3, ";VALUE=DATE:20261111", "New reading"),
+    )
+    assert client.post("/api/canvas/sync", json={"automatic": True}).status_code == 200
+    feed["failed"] = True
+    assert client.post("/api/canvas/sync", json={}).status_code == 400
+    response = client.get("/api/canvas/history")
+    failed, automatic, imported = response.json
+    assert failed["trigger"] == "manual"
+    assert failed["error"] == "Could not read the calendar from Canvas."
+    assert failed["changes"] == []
+    assert automatic["trigger"] == "automatic"
+    moved, added = automatic["changes"]
+    assert moved["kind"] == "deadline"
+    assert moved["previous_deadline"]["date"] == "2026-11-07"
+    assert moved["deadline"]["time"] == "07:00:00"
+    assert added["title"] == "New reading"
+    assert added["deadline"]["utc"] is None
+    assert imported["totals"]["added"] == 2
+    assert FEED_URL not in response.get_data(as_text=True)
+
+
+def test_disconnect_removes_connection_and_preserves_tasks_and_history(client, feed):
+    confirm(client, {"7": "new"})
+    client.patch("/api/canvas", json={"auto_sync": True})
+    task = client.get("/api/tasks").json[0]
+    client.patch(f"/api/tasks/{task['id']}", json={"notes": "Keep this"})
+    history = client.get("/api/canvas/history").json
+    disconnected = client.delete("/api/canvas")
+    assert disconnected.status_code == 200
+    assert disconnected.json["connected"] is False
+    assert disconnected.json["auto_sync"] is False
+    assert db.session.get(CanvasConnection, 1) is None
+    assert client.post("/api/canvas/sync", json={"automatic": True}).json["paused"] is True
+    assert client.post("/api/canvas/sync", json={}).status_code == 400
+    assert client.get("/api/canvas/history").json == history
+    assert client.get(f"/api/tasks/{task['id']}").json["notes"] == "Keep this"
+    assert confirm(client, {"7": "new"})["unchanged"] == 2
+    assert len(client.get("/api/tasks").json) == 2

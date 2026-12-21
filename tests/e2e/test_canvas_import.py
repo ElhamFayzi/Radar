@@ -12,11 +12,14 @@ def test_import_and_refresh_from_settings(page, base_url, flask_app, monkeypatch
     try:
         page.goto(base_url)
         page.get_by_role("button", name="Settings").click()
+        connection_status = page.locator(".canvas-connection-status")
+        expect(connection_status).to_have_text("Disconnected")
         page.get_by_label("Canvas calendar feed link").fill(FEED_URL)
         page.get_by_role("button", name="Preview import").click()
         expect(page.get_by_text("23:59 (assumed)")).to_be_visible()
         page.get_by_role("button", name="Confirm import").click()
         expect(page.get_by_role("status")).to_contain_text("1 added")
+        expect(connection_status).to_have_text("Connected")
 
         content = calendar(
             assignment(1, ":20261110T120000Z", "Revised reading"),
@@ -28,6 +31,20 @@ def test_import_and_refresh_from_settings(page, base_url, flask_app, monkeypatch
         expect(page.get_by_role("status")).to_contain_text("1 added, 1 updated")
         tasks = page.request.get(f"{base_url}/api/tasks").json()
         assert {task["name"] for task in tasks} == {"Revised reading", "Quiz"}
+        page.get_by_role("button", name="Sync history").click()
+        page.get_by_text("Manual sync · 1 added, 1 updated", exact=False).click()
+        expect(page.get_by_text("Deadline moved from", exact=False)).to_contain_text("2026-11-09 23:59")
+
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.get_by_role("button", name="Disconnect Canvas").click()
+        expect(page.get_by_role("button", name="Sync now")).to_be_visible()
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.get_by_role("button", name="Disconnect Canvas").click()
+        expect(page.get_by_role("status")).to_contain_text("Canvas disconnected.")
+        expect(connection_status).to_have_text("Disconnected")
+        expect(page.get_by_role("button", name="Sync now")).to_have_count(0)
+        expect(page.get_by_text("Manual sync · 1 added, 1 updated", exact=False)).to_be_visible()
+        assert page.request.get(f"{base_url}/api/tasks").json() == tasks
     finally:
         with flask_app.app_context():
             CanvasConnection.query.delete()

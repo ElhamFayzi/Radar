@@ -113,6 +113,11 @@ Turn on **Automatically sync Canvas** under **Settings → Canvas** to refresh
 when you open Radar and every 30 minutes while its page stays open. The
 preference is off until you enable it. **Sync now** is always available.
 
+Open **Sync history** to see the 20 most recent runs, including new
+assignments, deadline changes, and errors. **Disconnect Canvas** removes the
+saved feed link and stops automatic sync. Your imported tasks, notes, and
+recent history stay in Radar.
+
 Radar supports HTTPS calendar feeds from school subdomains of
 `instructure.com`. The saved link stays in the local Radar database, so
 treat that database and its backups as private. Timed assignments are shown
