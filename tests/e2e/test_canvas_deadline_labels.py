@@ -19,6 +19,8 @@ def test_assumed_deadlines_are_labeled_across_task_views(page, base_url, flask_a
     page.clock.set_fixed_time(datetime(2026, 11, 7, 12, tzinfo=timezone.utc))
     page.goto(base_url)
     nav = page.locator("#nav")
+    digest = page.get_by_role("region", name="Coming up")
+    expect(digest.get_by_role("listitem").filter(has_text="Date-only reading").locator(".due-assumed")).to_be_visible()
 
     for view, selector in [
         ("Dashboard", ".urgent-row"),

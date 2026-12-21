@@ -154,6 +154,16 @@ body { margin: 0; overflow: hidden; }
   border-radius: var(--radius-md); color: var(--color-text); font: inherit; font-size: 13.5px;
   cursor: pointer; text-align: left; }
 .view-link:hover { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 8%, transparent); }
+.reminder-digest ul { list-style: none; display: grid; gap: 6px; margin: 0; padding: 0; max-height: 360px; overflow-y: auto; }
+.reminder-item {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  padding: 8px; border-inline-start: 2px solid var(--c, var(--color-divider));
+  border-radius: var(--radius-sm); background: color-mix(in srgb, var(--color-text) 3%, transparent);
+}
+.reminder-copy { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.reminder-copy strong { font-size: 13px; }
+.reminder-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.reminder-actions .btn { padding: 4px 7px; font-size: 11.5px; }
 
 /* ── filter bar ──────────────────────────────────────────── */
 .filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }

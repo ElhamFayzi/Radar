@@ -15,7 +15,8 @@ let COURSE_IDS = {};   // name -> id, for API calls
 
 const TYPES     = ['Homework', 'Exam', 'Project', 'Reading', 'Paper', 'Other'];
 const STATUSES  = ['Not Started', 'In Progress', 'Done'];
-const REMINDERS = ['No reminder', 'Day of', '1 day before', '2 days before', '1 week before'];
+const REMINDER_DAYS = { 'No reminder': null, 'Day of': 0, '1 day before': 1, '2 days before': 2, '1 week before': 7 };
+const REMINDERS = Object.keys(REMINDER_DAYS);
 
 const BAND_COLOR = { Critical: '#e05f6f', Urgent: '#e0904f', Watch: '#d9b25f', Calm: '#8fd6b4', Done: '#9397ab' };
 const BAND_ICON  = { Critical: '▲', Urgent: '◆', Watch: '●', Calm: '○', Done: '✓' };
@@ -71,17 +72,14 @@ async function api(method, path, body) {
   return res.status === 204 ? null : res.json();
 }
 
-/* Backend tasks store a real due_date/due_time; the view layer below works
- * in day-offsets from today (`off`), so this adapter derives `off` via
- * toOffset() and otherwise renames fields 1:1 onto the shape the original
- * client-only mock used internally. */
+/* Keep the calendar date in the cache so day offsets stay current as time passes. */
 function fromApi(t) {
   return {
     id: t.id,
     course: t.course.name,
     name: t.name,
     type: t.type,
-    off: toOffset(t.due_date),
+    dueDate: t.due_date,
     time: t.due_time,
     workDate: t.work_date,
     workMinutes: t.work_minutes,
@@ -146,11 +144,12 @@ function time12(t) {
  * Deliberately allowed to disagree with priority — a Low-priority reading
  * due tomorrow outranks a High-priority paper three weeks out. */
 function enrich(t) {
-  const overdue = t.off < 0 && t.status !== 'Done';
+  const off = t.dueDate ? toOffset(t.dueDate) : t.off;
+  const overdue = off < 0 && t.status !== 'Done';
   let score;
   if (t.status === 'Done') score = 0;
   else if (overdue) score = 100;
-  else score = Math.max(0, 100 - t.off * 11) * 0.7
+  else score = Math.max(0, 100 - off * 11) * 0.7
              + ({ High: 20, Medium: 9, Low: 0 })[t.priority]
              + ({ Heavy: 14, Moderate: 6, Light: 0 })[t.workload];
   score = Math.max(0, Math.min(100, Math.round(score)));
@@ -158,13 +157,13 @@ function enrich(t) {
   const band = t.status === 'Done' ? 'Done'
     : score >= 80 ? 'Critical' : score >= 58 ? 'Urgent' : score >= 34 ? 'Watch' : 'Calm';
   const rel = t.status === 'Done' ? 'completed'
-    : t.off < 0 ? (t.off === -1 ? '1 day overdue' : `${-t.off} days overdue`)
-    : t.off === 0 ? 'today' : t.off === 1 ? 'tomorrow' : `${t.off} days left`;
+    : off < 0 ? (off === -1 ? '1 day overdue' : `${-off} days overdue`)
+    : off === 0 ? 'today' : off === 1 ? 'tomorrow' : `${off} days left`;
 
   return Object.assign({}, t, {
-    overdue, score, band, rel,
+    off, overdue, score, band, rel,
     color: COURSES[t.course] || COURSES.Personal,
-    dueLabel: fmt(t.off), dueTime: time12(t.time), hoursEst: WORKLOAD_HOURS[t.workload]
+    dueLabel: fmt(off), dueTime: time12(t.time), hoursEst: WORKLOAD_HOURS[t.workload]
   });
 }
 
@@ -264,6 +263,30 @@ function todaysPlanHtml() {
   </section>`;
 }
 
+function reminderDigestHtml() {
+  const tasks = active().filter(task => {
+    const days = REMINDER_DAYS[task.reminder];
+    return days != null && task.off >= 0 && task.off <= days;
+  }).sort((a, b) => a.off - b.off || a.time.localeCompare(b.time));
+
+  return `<section class="card elev-sm panel reminder-digest" aria-label="Coming up">
+    <h5>Coming up</h5>
+    ${tasks.length ? `<ul>${tasks.map(task => `<li class="reminder-item" style="--c:${task.color}">
+      <div class="reminder-copy">
+        <strong>${esc(task.name)}</strong>
+        <div class="muted-sm">${esc(task.course)} · Due ${task.dueLabel} at ${task.dueTime}${taskTimeTag(task)}</div>
+        ${task.workDate ? `<div class="muted-sm">Planned ${fmt(toOffset(task.workDate))}</div>` : ''}
+      </div>
+      <div class="reminder-actions">
+        <button type="button" class="btn btn-ghost" data-action="edit" data-id="${task.id}">Open task</button>
+        <button type="button" class="btn btn-secondary" data-action="plan-task" data-id="${task.id}">
+          ${task.workDate ? 'Edit plan' : 'Plan work'}
+        </button>
+      </div>
+    </li>`).join('')}</ul>` : '<p class="muted-sm">No upcoming reminders.</p>'}
+  </section>`;
+}
+
 function viewDashboard() {
   const week = active().filter(t => t.off >= 0 && t.off <= 6);
   const hrs  = Math.round(week.reduce((a, t) => a + t.hoursEst, 0) * 10) / 10;
@@ -324,6 +347,7 @@ function viewDashboard() {
 
       <div style="display:flex;flex-direction:column;gap:var(--space-6)">
         ${todaysPlanHtml()}
+        ${reminderDigestHtml()}
         <section class="card elev-sm panel">
           <h5>This week's load</h5>
           <div class="week-bars">${bars}</div>
@@ -1551,7 +1575,7 @@ document.addEventListener('click', e => {
       if (!t) return;
       const planning = el.dataset.action === 'plan-task';
       state.modal = true; state.editingId = id;
-      state.form = { name: t.name, course: t.course, type: t.type, date: toISO(t.off), time: t.time,
+      state.form = { name: t.name, course: t.course, type: t.type, date: t.dueDate, time: t.time,
                      priority: t.priority, workload: t.workload, weight: t.weight == null ? '' : String(t.weight),
                      status: t.status, reminder: t.reminder, recurring: t.recurring, notes: t.notes, canvas: t.canvas,
                      originalDueTime: t.time, confirmDueTime: false,
@@ -1863,6 +1887,20 @@ document.addEventListener('drop', e => {
 
 /* ── boot ────────────────────────────────────────────────── */
 
+let reminderDay = toISO(0);
+let reminderTimer;
+
+function refreshReminderDay() {
+  clearTimeout(reminderTimer);
+  const day = toISO(0);
+  if (day !== reminderDay) {
+    reminderDay = day;
+    const digest = document.querySelector('.reminder-digest');
+    if (digest) digest.outerHTML = reminderDigestHtml();
+  }
+  reminderTimer = setTimeout(refreshReminderDay, Math.max(1, dateFor(1) - Date.now()));
+}
+
 async function init() {
   try {
     await Promise.all([refreshCourses(), refreshTasks(), refreshSettings(),
@@ -1876,10 +1914,14 @@ async function init() {
   }
   render();
   scheduleCanvasRefresh();
+  refreshReminderDay();
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) runCanvasRefresh();
+  if (!document.hidden) {
+    refreshReminderDay();
+    runCanvasRefresh();
+  }
 });
 
 init();
