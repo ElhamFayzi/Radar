@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.canvas_feed import FeedError, feed_hostname, fetch_feed, parse_feed
-from app.canvas_sync import HISTORY_LIMIT, apply_sync, preview, record_sync, snapshot_id
+from app.canvas_sync import HISTORY_LIMIT, apply_sync, new_assignment_preview, preview, record_sync, snapshot_id
 from app.extensions import db
 from app.models.canvas import CanvasConnection, CanvasSyncRun
 
@@ -102,13 +102,19 @@ def canvas_sync():
         return jsonify(error="Invalid Canvas sync request."), 400
     mappings = data.get("mappings")
     links = data.get("links", {})
+    classifications = data.get("classifications", {})
     automatic = data.get("automatic", False)
+    review = data.get("review_new", False)
+    snapshot = data.get("snapshot")
     if (
         (mappings is not None and not isinstance(mappings, dict))
         or not isinstance(links, dict)
+        or not isinstance(classifications, dict)
         or type(automatic) is not bool
-        or (automatic and mappings is not None)
-        or (mappings is None and ("feed_url" in data or links))
+        or type(review) is not bool
+        or (review and (automatic or mappings is not None or snapshot is not None or classifications))
+        or (automatic and (mappings is not None or snapshot is not None))
+        or (mappings is None and ("feed_url" in data or links or (classifications and snapshot is None)))
     ):
         return jsonify(error="Invalid Canvas course or assignment selections."), 400
     connection = db.session.get(CanvasConnection, 1)
@@ -119,9 +125,15 @@ def canvas_sync():
     trigger = "import" if mappings is not None else "automatic" if automatic else "manual"
     try:
         url, host, assignments = _feed(data, connection)
-        if mappings is not None and data.get("snapshot") != snapshot_id(host, assignments):
-            raise FeedError("The Canvas feed changed after your preview. Preview it again to review the changes.")
-        connection, totals, changes = apply_sync(connection, url, host, assignments, mappings, links)
+        if (mappings is not None or snapshot is not None) and snapshot != snapshot_id(host, assignments):
+            raise FeedError("The Canvas feed changed after your preview. Check for changes again.")
+        if review:
+            result = new_assignment_preview(host, assignments, connection.course_mappings)
+            if result["courses"]:
+                return jsonify(review=result, timezone=current_app.config["CANVAS_TIMEZONE"])
+        connection, totals, changes = apply_sync(
+            connection, url, host, assignments, mappings, links, classifications,
+        )
         record_sync(trigger, totals=totals, changes=changes)
         db.session.commit()
     except FeedError as error:

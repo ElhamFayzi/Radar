@@ -109,6 +109,15 @@ from Canvas, click **Preview import**, map your courses, and confirm. Use
 again to map it. Radar keeps tasks whose assignments disappear from the feed,
 along with local notes and progress.
 
+Radar suggests type, workload, and priority from each new assignment's
+title. Adjust them in the import preview to see their effect on the urgency
+score. Later syncs preserve these choices and use the suggestions for new
+assignments.
+
+When **Sync now** finds new assignments in mapped courses, choose
+**Use defaults** or **Review and override** before they are imported.
+Automatic sync uses the suggested defaults.
+
 Turn on **Automatically sync Canvas** under **Settings → Canvas** to refresh
 when you open Radar and every 30 minutes while its page stays open. The
 preference is off until you enable it. **Sync now** is always available.

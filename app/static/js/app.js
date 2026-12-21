@@ -42,7 +42,7 @@ const state = {
   dragId: null, dragOver: null,
   settings: { default_reminder: '2 days before' },
   canvas: {
-    status: null, preview: null, feed: '', mappings: {}, links: {}, busy: false, message: '',
+    status: null, preview: null, feed: '', mappings: {}, links: {}, classifications: {}, busy: false, message: '',
     historyOpen: false, history: null, historyError: ''
   }
 };
@@ -587,6 +587,7 @@ async function disconnectCanvas() {
     canvas.preview = null;
     canvas.mappings = {};
     canvas.links = {};
+    canvas.classifications = {};
     canvas.message = 'Canvas disconnected. Your imported tasks are still in Radar.';
   } catch (error) {
     canvas.message = error.message;
@@ -597,9 +598,33 @@ async function disconnectCanvas() {
   }
 }
 
+function canvasUrgencyLabel(dueDate, classification) {
+  const { score, band } = enrich({ ...classification, off: toOffset(dueDate), status: 'Not Started' });
+  return `Urgency ${score}/100 · ${band}`;
+}
+
+function canvasClassificationHtml(item, disabled) {
+  const classification = { ...item.suggestion, ...state.canvas.classifications[item.uid] };
+  const fields = [
+    ['type', 'Type', TYPES],
+    ['workload', 'Workload', ['Light', 'Moderate', 'Heavy']],
+    ['priority', 'Priority', ['Low', 'Medium', 'High']]
+  ];
+  return `<div class="canvas-classification" data-canvas-assignment="${esc(item.uid)}" data-canvas-due="${esc(item.due_date)}">
+    ${fields.map(([field, label, options]) => `<label>${label}
+      <select class="input" data-canvas-field="${field}" ${disabled}>
+        ${options.map(option => `<option ${option === classification[field] ? 'selected' : ''}>${option}</option>`).join('')}
+      </select>
+    </label>`).join('')}
+    <span class="muted-sm" data-canvas-urgency aria-live="polite">${canvasUrgencyLabel(item.due_date, classification)}</span>
+    ${item.suggestion.type === 'Other' ? '<span class="muted-sm">Review suggested type</span>' : ''}
+  </div>`;
+}
+
 function canvasSettingsHtml() {
   const { status, preview, mappings, links, busy, message } = state.canvas;
   const disabled = busy ? 'disabled' : '';
+  const newCount = preview?.courses.reduce((count, course) => count + course.assignments.length, 0);
   return `<section class="settings-section">
     <h5 class="canvas-heading">Canvas
       <span class="canvas-connection-status ${status?.connected ? 'is-connected' : 'is-disconnected'}">
@@ -626,22 +651,39 @@ function canvasSettingsHtml() {
       <p class="muted-sm">Refreshes when you open Radar and every 30 minutes while it stays open.</p>
     </div>` : ''}
     <p class="muted-sm" role="status">${esc(message)}</p>
-    ${preview?.courses.length ? `
+    ${preview?.sync && !preview.edit ? `
+      <details style="margin:10px 0">
+        <summary>${newCount} new ${newCount === 1 ? 'assignment' : 'assignments'} in your mapped courses</summary>
+        ${preview.courses.map(course => `
+          <p><strong>${esc(course.label)}</strong></p>
+          <ul>${course.assignments.map(item => `<li>
+            ${esc(item.title)}
+            <span class="muted-sm"> · ${esc(item.suggestion.type)} / ${esc(item.suggestion.workload)} / ${esc(item.suggestion.priority)}</span>
+          </li>`).join('')}</ul>
+        `).join('')}
+      </details>
+      <div class="choice-row">
+        <button type="button" class="btn btn-primary" data-action="canvas-defaults" ${disabled}>Use defaults</button>
+        <button type="button" class="btn btn-secondary" data-action="canvas-override" ${disabled}>Review and override</button>
+        <button type="button" class="btn btn-secondary" data-action="canvas-cancel" ${disabled}>Cancel</button>
+      </div>` : ''}
+    ${preview?.courses.length && (!preview.sync || preview.edit) ? `
       <p class="muted-sm">Deadlines shown in ${esc(preview.timezone)}.</p>
+      <p class="muted-sm">Review suggested type, workload, and priority for new tasks.</p>
       ${preview.courses.map(course => `
         <fieldset style="margin:12px 0">
           <legend>${esc(course.label)}</legend>
-          <label>Radar course
+          ${preview.sync ? '' : `<label>Radar course
             <select class="input" data-canvas-map="${esc(course.id)}" ${disabled}>
               <option value="new" ${mappings[course.id] === 'new' ? 'selected' : ''}>Create course</option>
               <option value="skip" ${mappings[course.id] === 'skip' ? 'selected' : ''}>Skip course</option>
               ${Object.entries(COURSE_IDS).map(([name, id]) =>
                 `<option value="${id}" ${mappings[course.id] === id ? 'selected' : ''}>${esc(name)}</option>`).join('')}
             </select>
-          </label>
+          </label>`}
           ${mappings[course.id] === 'skip' ? '' : `<ul>
             ${course.assignments.map(item => {
-              const matches = item.matches.filter(match => match.course_id === mappings[course.id]);
+              const matches = preview.sync ? [] : item.matches.filter(match => match.course_id === mappings[course.id]);
               return `<li>
                 <a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>
                 <span class="muted-sm"> · ${esc(item.due_date)} ${esc(item.due_time)}${item.assumed_time ? ' (assumed)' : ''}
@@ -652,11 +694,13 @@ function canvasSettingsHtml() {
                     ${matches.map(match => `<option value="${match.id}" ${links[item.uid] === match.id ? 'selected' : ''}>
                       Link matching task #${match.id}</option>`).join('')}
                   </select></label>` : ''}
+                ${item.suggestion && !links[item.uid] ? canvasClassificationHtml(item, disabled) : ''}
               </li>`;
             }).join('')}
           </ul>`}
         </fieldset>`).join('')}
-      <button type="button" class="btn btn-primary" data-action="canvas-confirm" ${disabled}>Confirm import</button>` : ''}
+      <button type="button" class="btn btn-primary" data-action="canvas-confirm" ${disabled}>${preview.sync ? 'Confirm sync' : 'Confirm import'}</button>
+      ${preview.sync ? `<button type="button" class="btn btn-secondary" data-action="canvas-cancel" ${disabled}>Cancel</button>` : ''}` : ''}
     ${canvasHistoryHtml()}
   </section>`;
 }
@@ -714,25 +758,41 @@ async function canvasAction(action, automatic = false) {
   if (canvas.busy) return;
   const body = {};
   if (automatic) body.automatic = true;
-  if (action !== 'canvas-sync' && canvas.feed.trim()) body.feed_url = canvas.feed.trim();
-  if (action === 'canvas-confirm') {
+  if (action === 'canvas-sync' && !automatic) body.review_new = true;
+  const confirming = action === 'canvas-confirm' || action === 'canvas-defaults';
+  if ((action === 'canvas-preview' || (confirming && !canvas.preview.sync)) && canvas.feed.trim()) {
+    body.feed_url = canvas.feed.trim();
+  }
+  if (confirming) {
     body.snapshot = canvas.preview.snapshot;
-    body.mappings = canvas.mappings;
-    body.links = canvas.links;
+    if (!canvas.preview.sync) {
+      body.mappings = canvas.mappings;
+      body.links = canvas.links;
+    }
+    if (action === 'canvas-confirm') body.classifications = canvas.classifications;
   }
   canvas.busy = true;
   canvas.message = action === 'canvas-preview' ? 'Reading Canvas calendar…'
     : automatic ? 'Refreshing Canvas automatically…' : 'Syncing Canvas…';
-  if (action !== 'canvas-confirm') canvas.preview = null;
+  if (!confirming) canvas.preview = null;
   if (!automatic || state.view === 'settings') render();
   try {
     if (action === 'canvas-preview') {
       canvas.preview = await api('POST', '/canvas/preview', body);
       canvas.mappings = Object.fromEntries(canvas.preview.courses.map(course => [course.id, course.mapping]));
       canvas.links = {};
+      canvas.classifications = {};
       canvas.message = canvas.preview.courses.length ? 'Review the courses below.' : 'No assignments found in this feed.';
     } else {
       const result = await api('POST', '/canvas/sync', body);
+      if (result.review) {
+        canvas.preview = { ...result.review, timezone: result.timezone, sync: true };
+        canvas.classifications = {};
+        canvas.mappings = {};
+        canvas.links = {};
+        canvas.message = 'Choose how to classify new assignments.';
+        return;
+      }
       canvas.status = result;
       if (result.paused) {
         canvas.message = 'Automatic Canvas sync is off.';
@@ -1172,9 +1232,17 @@ document.addEventListener('click', e => {
   }
 
   switch (el.dataset.action) {
+    case 'canvas-override':
+      state.canvas.preview.edit = true;
+      return render();
+    case 'canvas-cancel':
+      state.canvas.preview = null;
+      state.canvas.message = 'Sync canceled.';
+      return render();
     case 'canvas-history': return toggleCanvasHistory();
     case 'canvas-disconnect': return disconnectCanvas();
     case 'canvas-preview':
+    case 'canvas-defaults':
     case 'canvas-confirm':
     case 'canvas-sync':
       return canvasAction(el.dataset.action);
@@ -1298,6 +1366,15 @@ document.addEventListener('change', e => {
   if (t.dataset.canvasLink) {
     if (t.value) state.canvas.links[t.dataset.canvasLink] = Number(t.value);
     else delete state.canvas.links[t.dataset.canvasLink];
+    return render();
+  }
+  if (t.dataset.canvasField) {
+    const row = t.closest('[data-canvas-assignment]');
+    const uid = row.dataset.canvasAssignment;
+    const selected = Object.fromEntries(Array.from(row.querySelectorAll('[data-canvas-field]'),
+      select => [select.dataset.canvasField, select.value]));
+    state.canvas.classifications[uid] = selected;
+    row.querySelector('[data-canvas-urgency]').textContent = canvasUrgencyLabel(row.dataset.canvasDue, selected);
     return;
   }
   if (t.dataset.filter) { state.filters[t.dataset.filter] = t.value; return render(); }

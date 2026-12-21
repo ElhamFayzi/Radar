@@ -4,6 +4,7 @@ import hashlib
 from collections import defaultdict
 from datetime import datetime, timezone
 
+from app.canvas_classification import CLASSIFICATION_FIELDS, suggest_classification
 from app.canvas_feed import FeedError
 from app.extensions import db
 from app.models import Course, Settings, Task
@@ -58,8 +59,22 @@ def preview(host, assignments, mappings):
             "due_date": item.due_date.isoformat(), "due_time": item.due_time.strftime("%H:%M"),
             "assumed_time": item.due_at_utc is None,
             "matches": manual.get((item.title, item.due_date, item.due_time), []) if task is None else [],
+            "suggestion": {field: value.value for field, value in suggest_classification(item.title).items()}
+            if task is None else None,
         })
     return {"courses": list(groups.values()), "snapshot": snapshot_id(host, assignments)}
+
+
+def new_assignment_preview(host, assignments, mappings):
+    existing = _existing_tasks(host)
+    course_ids = set(db.session.scalars(db.select(Course.id)))
+    new_items = [
+        item for item in assignments
+        if item.uid not in existing and mappings.get(item.course_id) in course_ids
+    ]
+    result = preview(host, new_items, mappings) if new_items else {"courses": []}
+    result["snapshot"] = snapshot_id(host, assignments)
+    return result
 
 
 def _source_fields(item):
@@ -74,7 +89,7 @@ def _deadline(day, time, utc):
     return {"date": day.isoformat(), "time": time.isoformat(), "utc": utc}
 
 
-def apply_sync(connection, url, host, assignments, mappings=None, links=None):
+def apply_sync(connection, url, host, assignments, mappings=None, links=None, classifications=None):
     """Stage a single sync. The caller commits the connection and all task writes together."""
     if connection is None:
         connection = CanvasConnection(id=1)
@@ -115,10 +130,12 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None):
     existing = _existing_tasks(host)
     reminder = db.session.scalar(db.select(Settings.default_reminder).limit(1))
     links = dict(links or {})
+    classifications = dict(classifications or {})
     for item in assignments:
         course = destinations.get(item.course_id)
         task = existing.get(item.uid)
         link = links.pop(item.uid, None)
+        classification = classifications.pop(item.uid, {})
         if link is not None:
             if task is not None or course is None or type(link) is not int:
                 raise FeedError("A selected task can no longer be linked. Refresh the preview.")
@@ -138,7 +155,12 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None):
         fields = _source_fields(item)
         deadline = _deadline(item.due_date, item.due_time, item.due_at_utc)
         if task is None:
-            task = Task(canvas_host=host, canvas_uid=item.uid)
+            defaults = suggest_classification(item.title)
+            try:
+                defaults.update({field: CLASSIFICATION_FIELDS[field](value) for field, value in classification.items()})
+            except (AttributeError, KeyError, ValueError):
+                raise FeedError("Choose valid classification options for the new assignment.") from None
+            task = Task(canvas_host=host, canvas_uid=item.uid, **defaults)
             if reminder is not None:
                 task.reminder = reminder
             db.session.add(task)
@@ -161,6 +183,8 @@ def apply_sync(connection, url, host, assignments, mappings=None, links=None):
             setattr(task, field, value)
     if links:
         raise FeedError("A selected task can no longer be linked. Refresh the preview.")
+    if classifications:
+        raise FeedError("A selected assignment is missing from the Canvas feed. Refresh the preview.")
 
     connection.feed_url = url
     connection.course_mappings = selected

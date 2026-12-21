@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from playwright.sync_api import expect
 
 from app.models.canvas import CanvasConnection
@@ -10,6 +12,7 @@ def test_import_and_refresh_from_settings(page, base_url, flask_app, monkeypatch
     content = calendar(assignment(1, ";VALUE=DATE:20261109", "Reading"))
     monkeypatch.setattr("app.routes.canvas.fetch_feed", lambda url: content)
     try:
+        page.clock.set_fixed_time(datetime(2026, 11, 7, 12, tzinfo=timezone.utc))
         page.goto(base_url)
         page.get_by_role("button", name="Settings").click()
         connection_status = page.locator(".canvas-connection-status")
@@ -17,6 +20,13 @@ def test_import_and_refresh_from_settings(page, base_url, flask_app, monkeypatch
         page.get_by_label("Canvas calendar feed link").fill(FEED_URL)
         page.get_by_role("button", name="Preview import").click()
         expect(page.get_by_text("23:59 (assumed)")).to_be_visible()
+        classification = page.locator('[data-canvas-assignment="event-assignment-1"]')
+        expect(classification.get_by_label("Type")).to_have_value("Reading")
+        expect(classification.get_by_label("Workload")).to_have_value("Light")
+        urgency = classification.locator("[data-canvas-urgency]")
+        expect(urgency).to_have_text("Urgency 55/100 · Watch")
+        classification.get_by_label("Priority").select_option("High")
+        expect(urgency).to_have_text("Urgency 75/100 · Urgent")
         page.get_by_role("button", name="Confirm import").click()
         expect(page.get_by_role("status")).to_contain_text("1 added")
         expect(connection_status).to_have_text("Connected")
@@ -28,9 +38,20 @@ def test_import_and_refresh_from_settings(page, base_url, flask_app, monkeypatch
         page.reload()
         page.get_by_role("button", name="Settings").click()
         page.get_by_role("button", name="Sync now").click()
+        defaults = page.locator("summary").filter(has_text="1 new assignment in your mapped courses")
+        expect(defaults).to_be_visible()
+        suggestion = page.get_by_text("Exam / Moderate / Medium")
+        expect(suggestion).to_be_hidden()
+        defaults.click()
+        expect(suggestion).to_be_visible()
+        page.get_by_role("button", name="Review and override").click()
+        page.locator('[data-canvas-assignment="event-assignment-2"]').get_by_label("Workload").select_option("Heavy")
+        page.get_by_role("button", name="Confirm sync").click()
         expect(page.get_by_role("status")).to_contain_text("1 added, 1 updated")
         tasks = page.request.get(f"{base_url}/api/tasks").json()
         assert {task["name"] for task in tasks} == {"Revised reading", "Quiz"}
+        assert next(task for task in tasks if task["name"] == "Revised reading")["priority"] == "High"
+        assert next(task for task in tasks if task["name"] == "Quiz")["workload"] == "Heavy"
         page.get_by_role("button", name="Sync history").click()
         page.get_by_text("Manual sync · 1 added, 1 updated", exact=False).click()
         expect(page.get_by_text("Deadline moved from", exact=False)).to_contain_text("2026-11-09 23:59")

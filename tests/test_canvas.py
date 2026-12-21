@@ -164,3 +164,58 @@ def test_disconnect_removes_connection_and_preserves_tasks_and_history(client, f
     assert client.get(f"/api/tasks/{task['id']}").json["notes"] == "Keep this"
     assert confirm(client, {"7": "new"})["unchanged"] == 2
     assert len(client.get("/api/tasks").json) == 2
+
+
+def test_canvas_classification_suggestions_overrides_and_sync(client, feed):
+    feed["content"] = calendar(
+        assignment(1, ":20261110T120000Z", "Final research paper"),
+        assignment(2, ":20261110T120000Z", "Weekly math problem set"),
+        assignment(3, ":20261110T120000Z", "Assigned reading"),
+        assignment(4, ":20261110T120000Z", "Final exam review"),
+    )
+    preview = client.post("/api/canvas/preview", json={"feed_url": FEED_URL}).json
+    suggestions = [item["suggestion"] for item in preview["courses"][0]["assignments"]]
+    assert suggestions == [
+        {"type": "Paper", "workload": "Heavy", "priority": "High"},
+        {"type": "Homework", "workload": "Moderate", "priority": "Medium"},
+        {"type": "Reading", "workload": "Light", "priority": "Low"},
+        {"type": "Other", "workload": "Moderate", "priority": "Medium"},
+    ]
+    payload = {"feed_url": FEED_URL, "snapshot": preview["snapshot"], "mappings": {"7": "new"}}
+    assert client.post("/api/canvas/sync", json={
+        **payload, "classifications": {"event-assignment-1": {"priority": "invalid"}},
+    }).status_code == 400
+    assert client.get("/api/tasks").json == []
+    assert client.get("/api/courses").json == []
+    assert client.post("/api/canvas/sync", json={
+        **payload, "classifications": {"event-assignment-1": {"priority": "Medium"}},
+    }).status_code == 200
+    feed["content"] = calendar(
+        assignment(1, ":20261111T120000Z", "Updated reading"),
+        assignment(5, ":20261112T120000Z", "Final exam"),
+    )
+    client.patch("/api/canvas", json={"auto_sync": True})
+    assert client.post("/api/canvas/sync", json={"automatic": True}).json["added"] == 1
+    tasks = {task["name"]: task for task in client.get("/api/tasks").json}
+    assert (tasks["Updated reading"]["type"], tasks["Updated reading"]["priority"]) == ("Paper", "Medium")
+    assert (tasks["Final exam"]["type"], tasks["Final exam"]["workload"], tasks["Final exam"]["priority"]) == (
+        "Exam", "Heavy", "High",
+    )
+
+
+def test_manual_sync_can_preview_and_accept_defaults(client, feed):
+    confirm(client, {"7": "new"})
+    feed["content"] = calendar(
+        assignment(3, ":20261112T120000Z", "Final exam"),
+        assignment(4, ":20261112T120000Z", "Reading", course=8),
+    )
+    checked = client.post("/api/canvas/sync", json={"review_new": True}).json["review"]
+    (course,) = checked["courses"]
+    assert [item["uid"] for item in course["assignments"]] == ["event-assignment-3"]
+    assert len(client.get("/api/tasks").json) == 2
+    assert len(client.get("/api/canvas/history").json) == 1
+    result = client.post("/api/canvas/sync", json={"snapshot": checked["snapshot"]})
+    assert (result.json["added"], result.json["unmapped"]) == (1, 1)
+    task = next(task for task in client.get("/api/tasks").json if task["name"] == "Final exam")
+    assert (task["type"], task["workload"], task["priority"]) == ("Exam", "Heavy", "High")
+    assert client.post("/api/canvas/sync", json={"review_new": True}).json["unchanged"] == 1
